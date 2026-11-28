@@ -4,6 +4,7 @@ import { buildHtml } from './runtime.js';
 import { assist } from './assistant.js';
 import { TEMPLATES } from './templates.js';
 import { createCloud, errorText } from './cloud.js';
+import { PREMIUM_BUY_TEXT } from './config.js';
 import { createAI, withAssets, splitAssets, parseAnswer, withReporter, testRun } from './ai.js';
 import { DEVICE_MODELS, deviceSupport, isDownloaded, load as loadDeviceModel, remove as removeDeviceModel, modelInfo } from './device-ai.js';
 
@@ -266,6 +267,7 @@ function send(textArg) {
 // ---------- AI: Claude writes the code, an image AI draws the pictures ----------
 const PHASES = {
   thinking: '🤔 ה-AI חושב על התכנון...',
+  thinkingPremium: '⭐ ה-AI המשודרג חושב לעומק... (בנייה משודרגת לוקחת 2–5 דקות)',
   writing: '✍️ כותב קוד',
   continuing: '✍️ ממשיך לכתוב...',
   drawing: '🎨 מסיים לצייר...',
@@ -282,12 +284,12 @@ function progressBubble() {
 
 function showProgress(bubble, p) {
   const lines = p.html ? p.html.split('\n').length : 0;
-  const who = { claude: 'Claude', cloudflare: 'Qwen בענן', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר' }[p.provider];
+  const who = { claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', cloudflare: 'Cloudflare', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר' }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
     ? `${PHASES.writing}${who ? ' (' + who + ')' : ''}... ${lines} שורות`
     : p.phase === 'loading'
       ? `📥 מכין את ה-AI במכשיר... ${p.load ? Math.round(p.load.fraction * 100) + '%' : ''}`
-      : (PHASES[p.phase] || PHASES.thinking);
+      : p.phase === 'thinking' && p.premium ? PHASES.thinkingPremium : (PHASES[p.phase] || PHASES.thinking);
   bubble.querySelector('.ai-message').textContent = p.message;
   const box = bubble.querySelector('.ai-images');
   for (const [id, img] of Object.entries(p.images)) {
@@ -309,7 +311,13 @@ function setAiBusy(busy) {
 
 async function aiSend(text) {
   if (aiAbort) return;
-  const where = aiWhere();
+  const premium = premiumOn && !!cloud?.user;
+  if (premium && profile.credits === 0) {
+    addBubble('bot', '⭐ נגמרו לך הקרדיטים ל-AI המשודרג. אפשר להפעיל קוד, או לכבות את ה-AI המשודרג ולהמשיך בחינם.');
+    openCredits();
+    return;
+  }
+  const where = premium ? 'cloud' : aiWhere();
   const deviceReady = !!device.ready[device.key];
   if (where === 'device' && !deviceReady) { openDevice(); return; }
   if (!cloud?.user && !(where === 'auto' && deviceReady)) {
@@ -339,7 +347,7 @@ async function aiSend(text) {
   try {
     const res = await ai.build({
       prompt: text, code, assets, projectId: target.id, signal: aiAbort.signal,
-      where, deviceKey: device.key, deviceReady,
+      where, deviceKey: device.key, deviceReady, premium,
       onProgress: (p) => {
         showProgress(bubble, p);
         if (current === target && p.html) els.code.value = p.html;
@@ -368,7 +376,8 @@ async function aiSend(text) {
         const repair = await ai.build({
           prompt: `When the page runs and someone starts playing, it throws these JavaScript errors: ${errors.join(' | ')}. Find the cause and fix it. Keep everything else the same.`,
           code: parts.code, assets: parts.assets, projectId: target.id, signal: aiAbort.signal,
-          where, deviceKey: device.key, deviceReady, fix: true,
+          // fixes are small patches: the free, fast AI does them even for premium builds
+          where: premium ? 'auto' : where, deviceKey: device.key, deviceReady, fix: true,
           onProgress: (p) => { if (current === target && p.html) els.code.value = p.html; },
         });
         target.html = withAssets(repair.code, repair.assets);
@@ -397,6 +406,7 @@ async function aiSend(text) {
     if (current === target) { els.code.value = target.html; renderProjects(); showInFrame(target.html); setMobileView('preview'); }
   } catch (err) {
     const msg = aiAbort?.signal.aborted ? 'הבנייה נעצרה.' : (err.message || String(err));
+    if (err.code === 'no_credits') setTimeout(openCredits, 300);
     bubble.className = 'msg err';
     bubble.textContent = '⚠️ ' + msg;
     target.messages.push({ role: 'bot', text: '⚠️ ' + msg });
@@ -405,6 +415,7 @@ async function aiSend(text) {
   } finally {
     aiAbort = null;
     setAiBusy(false);
+    if (premium) loadProfile();
   }
 }
 
@@ -485,6 +496,89 @@ $('aiWhere').value = store.get('appBuilder.aiWhere', 'auto');
 $('aiWhere').onchange = () => {
   store.set('appBuilder.aiWhere', aiWhere());
   if (aiWhere() === 'device' && !device.ready[device.key]) openDevice();
+};
+
+// ----- premium AI: credits live on the server; this only shows them -----
+const profile = { credits: null, admin: false };
+let premiumOn = store.get('appBuilder.premium', false);
+
+async function loadProfile() {
+  if (!cloud?.user) { profile.credits = null; profile.admin = false; renderPremium(); return; }
+  const { data } = await cloud.client.from('profiles').select('premium_credits, is_admin').maybeSingle();
+  profile.credits = data?.premium_credits ?? 0;
+  profile.admin = !!data?.is_admin;
+  renderPremium();
+}
+
+function renderPremium() {
+  const b = $('premiumBtn');
+  b.textContent = profile.credits == null ? '⭐ משודרג' : `⭐ משודרג · ${profile.credits}`;
+  b.classList.toggle('on', premiumOn && !!cloud?.user);
+  $('premiumOn').checked = premiumOn;
+  $('creditsBalance').textContent = profile.credits == null
+    ? 'צריך להתחבר כדי להשתמש ב-AI המשודרג.'
+    : `יש לך ${profile.credits} קרדיטים ⭐`;
+  $('adminOpen').hidden = !profile.admin;
+}
+
+function openCredits() {
+  if (!cloud?.user) { openAuth('login'); return; }
+  $('redeemErr').textContent = ''; $('redeemOk').textContent = '';
+  $('buyText').textContent = PREMIUM_BUY_TEXT;
+  renderPremium();
+  if (!$('creditsDialog').open) $('creditsDialog').showModal();
+  loadProfile();
+}
+
+$('premiumBtn').onclick = openCredits;
+$('creditsClose').onclick = () => $('creditsDialog').close();
+$('premiumOn').onchange = () => { premiumOn = $('premiumOn').checked; store.set('appBuilder.premium', premiumOn); renderPremium(); };
+$('redeemForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('redeemErr').textContent = ''; $('redeemOk').textContent = '';
+  const code = $('redeemCode').value.trim();
+  if (!code) return;
+  const { data, error } = await cloud.client.rpc('redeem_code', { p_code: code });
+  if (error) { $('redeemErr').textContent = errorText(error); return; }
+  if (data === -1) $('redeemErr').textContent = 'הקוד לא נכון, או שכבר השתמשו בו.';
+  else if (data === -2) $('redeemErr').textContent = 'יותר מדי ניסיונות היום. נסה שוב מחר.';
+  else {
+    $('redeemOk').textContent = `✅ הקוד הופעל! יש לך עכשיו ${data} קרדיטים.`;
+    profile.credits = data;
+    $('redeemCode').value = '';
+    premiumOn = true; store.set('appBuilder.premium', true);
+  }
+  loadProfile();
+};
+
+// The owner's screen. The buttons are only a convenience: the database refuses anyone who isn't an admin.
+async function loadCodes() {
+  const { data, error } = await cloud.client.rpc('list_codes');
+  const box = $('codesList');
+  box.innerHTML = '';
+  if (error) { box.textContent = errorText(error); return; }
+  for (const c of data || []) {
+    const row = document.createElement('div');
+    if (c.redeemed) row.className = 'used';
+    const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = c.code;
+    const b = document.createElement('span'); b.textContent = `${c.credits} ⭐${c.note ? ' · ' + c.note : ''}${c.redeemed ? ' · נוצל' : ''}`;
+    row.append(a, b);
+    box.append(row);
+  }
+}
+$('adminOpen').onclick = () => { $('adminMsg').textContent = ''; $('codesOut').textContent = ''; $('adminDialog').showModal(); loadCodes(); };
+$('adminClose').onclick = () => $('adminDialog').close();
+$('codesForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const { data, error } = await cloud.client.rpc('create_codes', { p_count: +$('codesCount').value, p_credits: +$('codesCredits').value, p_note: $('codesNote').value.trim() || null });
+  $('codesOut').textContent = error ? '⚠️ ' + errorText(error) : (data || []).join('\n');
+  loadCodes();
+};
+$('giveForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const { data, error } = await cloud.client.rpc('give_credits', { p_email: $('giveEmail').value.trim(), p_credits: +$('giveCredits').value });
+  $('adminMsg').textContent = error ? '⚠️ ' + (/no_such_user/.test(error.message) ? 'אין משתמש עם המייל הזה' : errorText(error)) : `✅ עכשיו יש לו ${data} קרדיטים`;
+  loadProfile();
 };
 
 function setAiMode(on) {
@@ -670,6 +764,7 @@ async function setUser(user) {
   const moved = user ? adoptGuestProjects() : 0;
   openSaved();
   renderAccount();
+  loadProfile();
   if (user) {
     await syncFromCloud();
     if (moved) addBubble('bot', `☁️ העברתי ${moved} פרויקטים לחשבון שלך. עכשיו הם יופיעו בכל מכשיר שתתחבר ממנו.`);

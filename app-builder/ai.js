@@ -36,6 +36,34 @@ export function splitAssets(html) {
   return { code: (html || '').replace(ASSET_TAG, ''), assets };
 }
 
+/**
+ * Applies "<<<<<<< SEARCH / ======= / >>>>>>> REPLACE" blocks to the code. Each search must be found,
+ * exactly or ignoring indentation; returns null when one isn't, so the caller can ask for the whole file.
+ */
+export function applyPatches(code, text) {
+  const re = /<<<<<<< ?SEARCH\r?\n([\s\S]*?)\r?\n?=======\r?\n([\s\S]*?)\r?\n?>>>>>>> ?REPLACE/g;
+  let out = code.replace(/\r\n/g, '\n');
+  let count = 0;
+  for (const m of text.replace(/\r\n/g, '\n').matchAll(re)) {
+    const [, search, replace] = m;
+    if (!search.trim()) return null;
+    const at = out.indexOf(search);
+    if (at >= 0) { out = out.slice(0, at) + replace + out.slice(at + search.length); count++; continue; }
+    // the same lines with different indentation or trailing spaces
+    const lines = out.split('\n');
+    const want = search.split('\n').map(l => l.trim());
+    let found = -1;
+    for (let i = 0; i + want.length <= lines.length && found < 0; i++) {
+      if (want.every((w, k) => lines[i + k].trim() === w)) found = i;
+    }
+    if (found < 0) return null;
+    lines.splice(found, want.length, ...replace.split('\n'));
+    out = lines.join('\n');
+    count++;
+  }
+  return count ? out : null;
+}
+
 /** Reads the three parts of Claude's answer, even while it is still arriving. */
 export function parseAnswer(text) {
   const message = (text.match(/<message>([\s\S]*?)(<\/message>|$)/) || [])[1]?.trim() || '';
@@ -51,8 +79,9 @@ export function parseAnswer(text) {
 }
 
 /** The request as the on-device model sees it (it has a short memory, so this stays compact). */
-function deviceRequest(prompt, code, assetList) {
+function deviceRequest(prompt, code, assetList, patch = false) {
   if (!code) return `Build this: ${prompt}`;
+  if (patch) return `The current project:\n\`\`\`html\n${code}\n\`\`\`\n\n${prompt}\nAnswer as a patch, not the whole file: <message>one short Hebrew sentence</message> then one block per change:\n<<<<<<< SEARCH\n(lines copied exactly from the file)\n=======\n(new lines)\n>>>>>>> REPLACE`;
   const pics = assetList.length ? `\nThe page already has pictures in window.ASSETS (keep using them): ${assetList.map(a => `${a.id} = ${a.description}`).join('; ')}` : '';
   return `The current project:\n\`\`\`html\n${code}\n\`\`\`${pics}\n\nChange requested: ${prompt}\nReturn the whole updated file.`;
 }
@@ -76,7 +105,7 @@ export function createAI(cloud) {
   }
 
   /** One streamed answer from Claude. Calls onText with each new piece; resolves with how it ended. */
-  async function streamOnce(payload, onText, onStatus, signal) {
+  async function streamOnce(payload, onText, onStatus, signal, onJob = () => {}) {
     const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'code', ...payload }), signal });
     if (!res.ok || !res.body) throw await failure(res);
     const reader = res.body.getReader();
@@ -96,6 +125,7 @@ export function createAI(cloud) {
         if (ev.t === 'text') onText(ev.v);
         else if (ev.t === 'status') onStatus(ev.v, ev.provider);
         else if (ev.t === 'done') ended = ev.stop;
+        else if (ev.t === 'job') onJob(ev.v);
         else if (ev.t === 'error') throw new Error(ev.v);
       }
     }
@@ -124,7 +154,13 @@ export function createAI(cloud) {
    *   onProgress: (p: {phase: string, provider: string, load: object, text: string, message: string, html: string, images: object}) => void}} opts
    */
   async function build(opts) {
-    const { prompt, code = '', assets = {}, projectId, signal, onProgress, where = 'auto', deviceKey = 'strong', deviceReady = false, fix = false } = opts;
+    const { prompt, code = '', assets = {}, projectId, signal, onProgress, deviceKey = 'strong', deviceReady = false, fix = false, premium = false } = opts;
+    // premium runs on the server only; its job number lets continuing and fixing reuse the same credit
+    const where = premium ? 'cloud' : (opts.where || 'auto');
+    let job = opts.job || '';
+    const onJob = (j) => { job = j; };
+    // fixes come back as small patches (much faster than rewriting the whole file)
+    const patch = fix && !!code && !opts.full;
     let text = '';
     let phase = 'thinking';
     let provider = '';
@@ -136,7 +172,7 @@ export function createAI(cloud) {
     let planSeen = false;
     const report = () => {
       const a = parseAnswer(text);
-      onProgress({ phase, provider, load, text, message: a.message, html: a.html, images });
+      onProgress({ phase, provider, load, premium, text, message: a.message, html: a.html, images });
     };
     let queue = Promise.resolve();
     const drawOne = async (img, kind, style, inBrowser = false) => {
@@ -189,12 +225,13 @@ export function createAI(cloud) {
     const assetList = Object.entries(assets).map(([id, a]) => ({ id, kind: a.kind, description: a.description }));
 
     const runCloud = async () => {
-      let ended = await streamOnce({ prompt, code, assets: assetList, fix }, onText, onStatus, signal);
+      let ended = await streamOnce({ prompt, code, assets: assetList, fix, patch, premium, job: job || undefined }, onText, onStatus, signal, onJob);
+      if (patch) return;
       // A long answer can outlast one server request: ask the AI to carry on from where it stopped.
       for (let i = 0; i < 3 && ended !== 'end_turn' && !parseAnswer(text).complete; i++) {
         phase = 'continuing';
         report();
-        ended = await streamOnce({ prompt, code, assets: assetList, partial: text, fix }, onText, onStatus, signal);
+        ended = await streamOnce({ prompt, code, assets: assetList, partial: text, fix, premium, job: job || undefined }, onText, onStatus, signal, onJob);
       }
     };
     const runDevice = async () => {
@@ -203,7 +240,7 @@ export function createAI(cloud) {
       report();
       await device.generate({
         key: deviceKey,
-        user: deviceRequest(prompt, code, assetList),
+        user: deviceRequest(prompt, code, assetList, patch),
         onText,
         onProgress: (l) => { load = l; if (phase === 'loading') report(); },
         signal,
@@ -223,6 +260,15 @@ export function createAI(cloud) {
         await runDevice();
       }
     }
+    if (patch) {
+      const patched = applyPatches(code, text);
+      // the patch did not fit the code: ask for the whole file instead
+      if (!patched) return build({ ...opts, full: true, job });
+      const message = (text.match(/<message>([\s\S]*?)<\/message>/) || [])[1]?.trim() || '';
+      phase = 'done';
+      report();
+      return { message, code: patched, assets: { ...assets }, images: {}, cut: false, provider, note, job, patched: true };
+    }
     const answer = parseAnswer(text);
     if (!answer.html.trim()) throw new Error(answer.message || 'ה-AI לא החזיר קוד. נסה לנסח אחרת');
     phase = 'drawing';
@@ -232,7 +278,7 @@ export function createAI(cloud) {
     for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
     phase = 'done';
     report();
-    return { message: answer.message, code: answer.html, assets: merged, images, cut: !answer.complete, provider, note };
+    return { message: answer.message, code: answer.html, assets: merged, images, cut: !answer.complete, provider, note, job };
   }
 
   return { build };

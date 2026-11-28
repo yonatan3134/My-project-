@@ -36,13 +36,18 @@ The page:
 - Works and looks good on a phone and a computer. Games: a canvas that fills its space and scales, on-screen touch controls as well as the keyboard, a start screen, score, game over and play again. Make it feel alive: smooth movement, juicy feedback, sounds with the Web Audio API.
 - It runs inside a sandboxed iframe where localStorage, sessionStorage, cookies and IndexedDB throw; keep state in memory or wrap storage in try/catch.
 - Keep the code compact and readable, comfortably under 800 lines, and make sure it runs without errors.
-When changing an existing project, keep everything the user did not ask to change and return the whole updated file.`;
+When changing an existing project, keep everything the user did not ask to change and return the whole updated file.
+Exception: when the request asks for a patch, answer in the patch format it describes instead.`;
 
 type ImageReq = { id: string; kind: "sprite" | "background"; description: string; style?: string };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json(405, { error: "POST only" });
+
+  // Owner-only tools, protected by the ADMIN_KEY secret (never in the app).
+  const adminKey = Deno.env.get("ADMIN_KEY");
+  if (adminKey && req.headers.get("x-admin-key") === adminKey) return admin(await req.json().catch(() => ({})));
 
   // Who is asking: the user's own session token, checked with Supabase Auth.
   const authHeader = req.headers.get("Authorization") ?? "";
@@ -72,12 +77,33 @@ Deno.serve(async (req) => {
       if (used == null) return json(429, { error: "quota", message: `הגעת למכסת הציורים להיום (${DAILY_IMAGES}). נסה שוב מחר 🎨` });
       return json(200, await drawImage(body as unknown as ImageReq));
     }
+    if (body.action === "code" && body.premium) {
+      // Premium: paid for with credits that only the server can spend (see supabase/premium.sql).
+      const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey(), { auth: { persistSession: false } });
+      const userId = userData.user.id;
+      const job = typeof body.job === "string" ? body.job : "";
+      if (job) {
+        // continuing or fixing a premium build that was already paid for
+        const { data: ok, error } = await admin.rpc("use_premium_job", { p_user: userId, p_job: job });
+        if (error) throw new Error("premium: " + error.message);
+        if (!ok) return json(403, { error: "job", message: "הבנייה המשודרגת הזאת כבר הסתיימה. אפשר להתחיל בנייה חדשה ⭐" });
+        return streamCode(req, body, PREMIUM_PROVIDERS, { job, premium: true });
+      }
+      const { data: newJob, error } = await admin.rpc("start_premium_job", { p_user: userId });
+      if (error) throw new Error("premium: " + error.message);
+      if (!newJob) return json(402, { error: "no_credits", message: "נגמרו הקרדיטים ל-AI המשודרג ⭐ אפשר לקנות עוד, או להמשיך עם ה-AI הרגיל." });
+      return streamCode(req, body, PREMIUM_PROVIDERS, {
+        job: newJob as string,
+        premium: true,
+        refund: async () => { await admin.rpc("refund_premium_job", { p_user: userId, p_job: newJob }); },
+      });
+    }
     if (body.action === "code") {
       const partial = typeof body.partial === "string" ? body.partial : "";
       // automatic error fixes and continuations have their own, larger allowance
       const used = partial ? await take("continue", DAILY_BUILDS * 3) : body.fix ? await take("fix", DAILY_BUILDS * 2) : await take("build", DAILY_BUILDS);
       if (used == null) return json(429, { error: "quota", message: `הגעת למכסת הבניות עם AI להיום (${DAILY_BUILDS}). אפשר להמשיך עם הבלוקים והעוזר הרגיל, ומחר יש עוד 💪` });
-      return streamCode(req, body);
+      return streamCode(req, body, CODE_PROVIDERS);
     }
     return json(400, { error: "unknown action" });
   } catch (err) {
@@ -85,6 +111,35 @@ Deno.serve(async (req) => {
     return json(500, { error: "server", message: "משהו השתבש בשרת: " + (err as Error).message });
   }
 });
+
+// ---------- owner tools ----------
+async function admin(body: Record<string, unknown>): Promise<Response> {
+  if (body.action === "cf-models") {
+    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/models/search?per_page=200`, {
+      headers: { Authorization: `Bearer ${Deno.env.get("CLOUDFLARE_API_TOKEN")}` },
+    });
+    const out = (await res.json()) as { result?: { name: string; task?: { name?: string }; created_at?: string; properties?: { property_id: string; value: unknown }[] }[] };
+    return json(res.status, (out.result ?? []).map((m) => ({ name: m.name, task: m.task?.name, created: m.created_at, props: Object.fromEntries((m.properties ?? []).map((p) => [p.property_id, p.value])) })));
+  }
+  if (body.action === "cf-test") {
+    // a tiny request to each model, to see which ones this account may use
+    const out: Record<string, string> = {};
+    for (const model of (body.models as string[]) ?? []) {
+      const t = Date.now();
+      try {
+        let text = "";
+        await openAIStream(`https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/v1/chat/completions`,
+          { Authorization: `Bearer ${Deno.env.get("CLOUDFLARE_API_TOKEN")}`, "Content-Type": "application/json" },
+          { model, max_tokens: Number(body.max_tokens ?? 400), ...(body.effort ? { reasoning_effort: body.effort } : {}) }, String(body.prompt ?? "Answer in Hebrew in one short sentence: what is 2+2?"), (x) => { text += x; }, AbortSignal.timeout(60_000));
+        out[model] = `ok ${Date.now() - t}ms: ${text.slice(0, 80)}`;
+      } catch (err) {
+        out[model] = `failed ${Date.now() - t}ms: ${(err as Error).message.slice(0, 400)}`;
+      }
+    }
+    return json(200, out);
+  }
+  return json(400, { error: "unknown admin action" });
+}
 
 // ---------- code: streamed from the first AI that answers ----------
 function userMessage(body: Record<string, unknown>): string {
@@ -100,6 +155,15 @@ function userMessage(body: Record<string, unknown>): string {
   } else {
     parts.push(`Build this: ${prompt}`);
   }
+  if (body.patch && code) {
+    parts.push(`Answer as a patch, not the whole file: first <message>one short Hebrew sentence</message>, then one block per change:
+<<<<<<< SEARCH
+(lines copied exactly from the current file, enough to be unique)
+=======
+(the new lines)
+>>>>>>> REPLACE
+Copy the SEARCH lines character for character. Output nothing else.`);
+  }
   if (partial) {
     parts.push(
       `Your previous answer to this request was cut off. This is everything you wrote so far:\n<previous>\n${partial}\n</previous>\nContinue exactly from the last character of <previous>. Output only the rest, without repeating anything and without any introduction.`,
@@ -111,15 +175,35 @@ function userMessage(body: Record<string, unknown>): string {
 type Emit = (text: string) => void;
 type CodeProvider = { name: string; ready: () => boolean; run: (msg: string, emit: Emit, signal: AbortSignal) => Promise<string> };
 
-// Tried in order. The first one that answers writes the code; if one fails before writing anything, the next one tries.
+const cloudflareReady = () => !!(Deno.env.get("CLOUDFLARE_ACCOUNT_ID") && Deno.env.get("CLOUDFLARE_API_TOKEN"));
+
+// Free AI, tried in order. The first one that answers writes the code; if one fails before writing anything, the next one tries.
 const CODE_PROVIDERS: CodeProvider[] = [
-  { name: "claude", ready: () => !!Deno.env.get("ANTHROPIC_API_KEY"), run: viaClaude },
-  { name: "cloudflare", ready: () => !!(Deno.env.get("CLOUDFLARE_ACCOUNT_ID") && Deno.env.get("CLOUDFLARE_API_TOKEN")), run: viaCloudflareText },
+  { name: "cloudflare", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_CODE_MODELS)(m, e, s) },
   { name: "gemini", ready: () => !!Deno.env.get("GEMINI_API_KEY"), run: viaGeminiText },
   { name: "pollinations", ready: () => true, run: viaPollinationsText },
 ];
 
-function streamCode(req: Request, body: Record<string, unknown>): Response {
+// Premium AI (paid with credits): Claude if there is a key, then the strongest models on Cloudflare.
+// GLM 5.3 and DeepSeek V4.1 need Cloudflare's Workers Paid plan; until then they refuse at once and Qwen 3.8 writes.
+const PREMIUM_PROVIDERS: CodeProvider[] = [
+  { name: "claude", ready: () => !!Deno.env.get("ANTHROPIC_API_KEY"), run: viaClaude },
+  { name: "cloudflare-premium", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_MODELS)(m, e, s) },
+];
+
+/** The service key: lets the server (and only the server) change credits. */
+function serviceKey(): string {
+  try {
+    const keys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}") as Record<string, string>;
+    const k = keys.default ?? Object.values(keys)[0];
+    if (k) return k;
+  } catch { /* not set */ }
+  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+}
+
+type StreamOpts = { job?: string; premium?: boolean; refund?: () => Promise<void> };
+
+function streamCode(req: Request, body: Record<string, unknown>, providers: CodeProvider[], opts: StreamOpts = {}): Response {
   const enc = new TextEncoder();
   const msg = userMessage(body);
   let ping: number | undefined;
@@ -132,7 +216,8 @@ function streamCode(req: Request, body: Record<string, unknown>): Response {
       const errors: string[] = [];
       try {
         send({ t: "status", v: "thinking" });
-        for (const p of CODE_PROVIDERS) {
+        if (opts.job) send({ t: "job", v: opts.job, premium: !!opts.premium });
+        for (const p of providers) {
           if (!p.ready() || req.signal.aborted) continue;
           let wrote = false;
           try {
@@ -150,7 +235,13 @@ function streamCode(req: Request, body: Record<string, unknown>): Response {
             errors.push(`${p.name}: ${why}`);
           }
         }
-        if (!req.signal.aborted) send({ t: "error", v: "אף שירות AI לא ענה כרגע. נסה שוב עוד דקה (" + errors.join(" | ") + ")" });
+        // nothing was written: a paid build gets its credit back
+        if (opts.refund) await opts.refund().catch((err) => console.error("refund failed", err));
+        if (!req.signal.aborted) {
+          send({ t: "error", v: opts.premium
+            ? "ה-AI המשודרג לא זמין כרגע, והקרדיט הוחזר לך. נסה שוב עוד מעט ⭐"
+            : "אף שירות AI לא ענה כרגע. נסה שוב עוד דקה (" + errors.join(" | ") + ")" });
+        }
       } finally {
         clearInterval(ping);
         try { controller.close(); } catch { /* already closed */ }
@@ -289,22 +380,31 @@ async function viaGeminiText(msg: string, emit: Emit, signal: AbortSignal): Prom
 
 // ----- Cloudflare Workers AI: open-source models, free daily allowance -----
 // gpt-oss writes good Hebrew and code; Qwen Coder is a fallback (strong code, weaker Hebrew).
-const CLOUDFLARE_CODE_MODELS = (Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/openai/gpt-oss-120b,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/meta/llama-4-scout-17b-16e-instruct")
-  .split(",").map((m) => m.trim()).filter(Boolean);
+// "model:effort" lists; the effort keeps thinking short enough for one server request.
+const modelList = (v: string) => v.split(",").map((m) => m.trim()).filter(Boolean).map((m) => {
+  const [model, effort] = m.split(":");
+  return { model, effort };
+});
+const CLOUDFLARE_CODE_MODELS = modelList(Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/openai/gpt-oss-120b,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/meta/llama-4-scout-17b-16e-instruct");
+// GLM 5.3 and DeepSeek V4.1 need Cloudflare's Workers Paid plan. On the free plan premium is gpt-oss thinking
+// harder (Qwen 3.8 is strong but writes slowly: a game took several server requests).
+const CLOUDFLARE_PREMIUM_MODELS = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_MODELS") ?? "@cf/zai-org/glm-5.3:low,@cf/deepseek-ai/deepseek-v4.1-flash-1017:high,@cf/openai/gpt-oss-120b:high,@cf/qwen/qwen3.8-27b:low");
 
-async function viaCloudflareText(msg: string, emit: Emit, signal: AbortSignal): Promise<string> {
-  const url = `https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/v1/chat/completions`;
-  const headers = { Authorization: `Bearer ${Deno.env.get("CLOUDFLARE_API_TOKEN")}`, "Content-Type": "application/json" };
-  let last = "";
-  for (const model of CLOUDFLARE_CODE_MODELS) {
-    try {
-      return await openAIStream(url, headers, { model, max_tokens: 12000 }, msg, emit, signal);
-    } catch (err) {
-      last = `${model}: ${(err as Error).message}`;
-      if ((err as { wrote?: boolean }).wrote) throw err;
+function cloudflareText(models: { model: string; effort?: string }[]) {
+  return async (msg: string, emit: Emit, signal: AbortSignal): Promise<string> => {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/v1/chat/completions`;
+    const headers = { Authorization: `Bearer ${Deno.env.get("CLOUDFLARE_API_TOKEN")}`, "Content-Type": "application/json" };
+    let last = "";
+    for (const { model, effort } of models) {
+      try {
+        return await openAIStream(url, headers, { model, max_tokens: effort ? 24000 : 12000, ...(effort ? { reasoning_effort: effort } : {}) }, msg, emit, signal);
+      } catch (err) {
+        last = `${model}: ${(err as Error).message}`;
+        if ((err as { wrote?: boolean }).wrote) throw err;
+      }
     }
-  }
-  throw new Error(last);
+    throw new Error(last);
+  };
 }
 
 // ----- Pollinations (free, no account) -----

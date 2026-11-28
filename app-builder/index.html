@@ -57,6 +57,18 @@ main { display: grid; grid-template-columns: 300px minmax(0, 1fr) minmax(320px, 
 .ai-img.drawing { animation: ai-pulse 1s ease-in-out infinite alternate; }
 @keyframes ai-pulse { from { opacity: .5; } to { opacity: 1; } }
 .ai-engine { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); }
+.ai-engine .premium { font-weight: 700; color: #b7791f; }
+.ai-engine .premium.on { background: linear-gradient(135deg, #ffd93d, #ff9f1c); color: #3b2500; border-color: transparent; }
+dialog h4 { margin: 14px 0 6px; }
+.row-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: end; }
+.row-form input { flex: 1; min-width: 90px; }
+.row-form label { display: grid; gap: 2px; font-size: .8rem; color: var(--muted); flex: 1; }
+dialog .switch { display: flex; gap: 8px; align-items: center; font-weight: 700; margin: 8px 0; }
+#codesOut { background: var(--soft); border-radius: 10px; padding: 8px; font-size: 1rem; white-space: pre-wrap; margin: 6px 0; }
+#codesOut:empty { display: none; }
+.codes { max-height: 180px; overflow: auto; font-size: .85rem; display: grid; gap: 4px; }
+.codes div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--soft); border-radius: 8px; }
+.codes .used { opacity: .5; text-decoration: line-through; }
 .ai-engine select { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 6px; background: var(--soft); }
 .ai-engine .btn-ghost { font-size: .88rem; max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
 #deviceDialog .models { display: grid; gap: 6px; margin-bottom: 10px; }
@@ -158,6 +170,7 @@ nav.mobile { display: none; }
           <option value="device">📱 במכשיר</option>
         </select>
         <button class="btn-ghost" id="deviceBtn">📱 AI במכשיר</button>
+        <button class="btn-ghost premium" id="premiumBtn" title="AI משודרג: המודל הכי חזק, בתשלום">⭐ משודרג</button>
       </div>
       <div class="chat" id="chat"></div>
       <div class="composer">
@@ -219,6 +232,46 @@ nav.mobile { display: none; }
     <button data-view="preview">👀 תוצאה</button>
   </nav>
 </div>
+
+<dialog id="creditsDialog">
+  <button class="close" id="creditsClose" title="סגור" aria-label="סגור">✕</button>
+  <h3>⭐ AI משודרג</h3>
+  <p class="note">המודל הכי חזק שיש לנו, למשחקים מושקעים במיוחד. כל בנייה עולה קרדיט אחד, וההמשכים והתיקונים האוטומטיים שלה כלולים. אם ה-AI לא מצליח להתחיל, הקרדיט חוזר.</p>
+  <p class="who" id="creditsBalance"></p>
+  <label class="switch"><input type="checkbox" id="premiumOn"> להשתמש ב-AI המשודרג בבנייה הבאה</label>
+  <h4>🎟️ יש לך קוד?</h4>
+  <form id="redeemForm" class="row-form">
+    <input id="redeemCode" placeholder="XXXX-XXXX-XXXX" autocomplete="off" dir="ltr">
+    <button class="btn" type="submit">הפעל קוד</button>
+  </form>
+  <p class="err" id="redeemErr"></p>
+  <p class="ok" id="redeemOk"></p>
+  <p class="note" id="buyText"></p>
+  <button class="btn-ghost" id="adminOpen" hidden>🛠️ ניהול קודים</button>
+</dialog>
+
+<dialog id="adminDialog">
+  <button class="close" id="adminClose" title="סגור" aria-label="סגור">✕</button>
+  <h3>🛠️ ניהול קרדיטים</h3>
+  <p class="note">רק אתה רואה את זה. השרת בודק שאתה המנהל, אז אף אחד אחר לא יכול ליצור קודים גם אם ישנה את האתר.</p>
+  <h4>יצירת קודים למכירה</h4>
+  <form id="codesForm" class="row-form">
+    <label>כמה קודים <input type="number" id="codesCount" value="1" min="1" max="50"></label>
+    <label>קרדיטים לקוד <input type="number" id="codesCredits" value="5" min="1" max="200"></label>
+    <input id="codesNote" placeholder="הערה (למשל: נמכר לדני)">
+    <button class="btn" type="submit">צור</button>
+  </form>
+  <pre id="codesOut" dir="ltr"></pre>
+  <h4>לתת קרדיטים לפי מייל</h4>
+  <form id="giveForm" class="row-form">
+    <input id="giveEmail" type="email" placeholder="email@example.com" dir="ltr">
+    <input id="giveCredits" type="number" value="5">
+    <button class="btn" type="submit">תן</button>
+  </form>
+  <p class="ok" id="adminMsg"></p>
+  <h4>קודים אחרונים</h4>
+  <div id="codesList" class="codes"></div>
+</dialog>
 
 <dialog id="deviceDialog">
   <button class="close" id="deviceClose" title="סגור" aria-label="סגור">✕</button>
