@@ -1,7 +1,8 @@
 // Supabase Edge Function "ai": the app builder's AI.
 //   action "code"  – an AI writes (or changes) a complete HTML app or game, streamed back as server-sent events.
-//                    Claude if ANTHROPIC_API_KEY is set, else Gemini (free tier) if GEMINI_API_KEY is set, else Pollinations (free).
-//   action "image" – draws one picture for the game (Gemini → Cloudflare → Pollinations).
+//                    Claude if ANTHROPIC_API_KEY is set, else open-source models on Cloudflare Workers AI (free daily
+//                    allowance) if CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN are set, else Gemini (free tier), else Pollinations (free).
+//   action "image" – draws one picture for the game (Cloudflare FLUX → Gemini → Pollinations).
 // Keys live in the function's secrets (never in the browser), all optional:
 //   ANTHROPIC_API_KEY, GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, POLLINATIONS_TOKEN
 // Optional limits per user per day: AI_DAILY_BUILDS (default 10), AI_DAILY_IMAGES (default 40).
@@ -112,6 +113,7 @@ type CodeProvider = { name: string; ready: () => boolean; run: (msg: string, emi
 // Tried in order. The first one that answers writes the code; if one fails before writing anything, the next one tries.
 const CODE_PROVIDERS: CodeProvider[] = [
   { name: "claude", ready: () => !!Deno.env.get("ANTHROPIC_API_KEY"), run: viaClaude },
+  { name: "cloudflare", ready: () => !!(Deno.env.get("CLOUDFLARE_ACCOUNT_ID") && Deno.env.get("CLOUDFLARE_API_TOKEN")), run: viaCloudflareText },
   { name: "gemini", ready: () => !!Deno.env.get("GEMINI_API_KEY"), run: viaGeminiText },
   { name: "pollinations", ready: () => true, run: viaPollinationsText },
 ];
@@ -284,18 +286,42 @@ async function viaGeminiText(msg: string, emit: Emit, signal: AbortSignal): Prom
   throw new Error(last);
 }
 
+// ----- Cloudflare Workers AI: open-source models, free daily allowance -----
+const CLOUDFLARE_CODE_MODELS = (Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/qwen/qwen2.5-coder-32b-instruct,@cf/openai/gpt-oss-120b,@cf/meta/llama-4-scout-17b-16e-instruct")
+  .split(",").map((m) => m.trim()).filter(Boolean);
+
+async function viaCloudflareText(msg: string, emit: Emit, signal: AbortSignal): Promise<string> {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/v1/chat/completions`;
+  const headers = { Authorization: `Bearer ${Deno.env.get("CLOUDFLARE_API_TOKEN")}`, "Content-Type": "application/json" };
+  let last = "";
+  for (const model of CLOUDFLARE_CODE_MODELS) {
+    try {
+      return await openAIStream(url, headers, { model, max_tokens: 12000 }, msg, emit, signal);
+    } catch (err) {
+      last = `${model}: ${(err as Error).message}`;
+      if ((err as { wrote?: boolean }).wrote) throw err;
+    }
+  }
+  throw new Error(last);
+}
+
 // ----- Pollinations (free, no account) -----
-async function viaPollinationsText(msg: string, emit: Emit, signal: AbortSignal): Promise<string> {
+function viaPollinationsText(msg: string, emit: Emit, signal: AbortSignal): Promise<string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = Deno.env.get("POLLINATIONS_TOKEN");
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch("https://text.pollinations.ai/openai", {
+  return openAIStream("https://text.pollinations.ai/openai", headers, { model: "openai", private: true }, msg, emit, signal);
+}
+
+/** Streams a chat completion from any OpenAI-compatible endpoint. */
+async function openAIStream(url: string, headers: Record<string, string>, extra: Record<string, unknown>, msg: string, emit: Emit, signal: AbortSignal): Promise<string> {
+  const res = await fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ model: "openai", stream: true, private: true, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: msg }] }),
+    body: JSON.stringify({ ...extra, stream: true, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: msg }] }),
     signal,
   });
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 120)}`);
   let stop = "end_turn";
   let wrote = false;
   await readSSE(res, (data) => {
@@ -304,12 +330,12 @@ async function viaPollinationsText(msg: string, emit: Emit, signal: AbortSignal)
     const c = out.choices?.[0];
     if (c?.delta?.content) { wrote = true; emit(c.delta.content); }
     if (c?.finish_reason === "length") stop = "max_tokens";
-  });
+  }).catch((err) => { throw Object.assign(err, { wrote }); });
   if (!wrote) throw new Error("empty answer");
   return stop;
 }
 
-// ---------- image: Gemini → Cloudflare → Pollinations ----------
+// ---------- image: Cloudflare FLUX → Gemini → Pollinations ----------
 async function drawImage(r: ImageReq) {
   const desc = String(r.description ?? "").slice(0, 800);
   const style = String(r.style ?? "bright, friendly cartoon game art").slice(0, 300);
@@ -318,7 +344,7 @@ async function drawImage(r: ImageReq) {
     ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
     : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
   const errors: string[] = [];
-  for (const provider of [viaGemini, viaCloudflare, viaPollinations]) {
+  for (const provider of [viaCloudflare, viaGemini, viaPollinations]) {
     try {
       const img = await provider(prompt, r.kind);
       if (img) return img;

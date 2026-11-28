@@ -2,6 +2,7 @@
 // draws the pictures. Sprites get their background removed here in the browser, then every
 // picture is stored in the public "game-assets" bucket so saved and shared games keep working.
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import * as device from './device-ai.js';
 
 const ASSET_TAG = /<script id="app-assets">[\s\S]*?<\/script>\s*/i;
 
@@ -49,11 +50,18 @@ export function parseAnswer(text) {
   return { message, plan, html, complete };
 }
 
+/** The request as the on-device model sees it (it has a short memory, so this stays compact). */
+function deviceRequest(prompt, code, assetList) {
+  if (!code) return `Build this: ${prompt}`;
+  const pics = assetList.length ? `\nThe page already has pictures in window.ASSETS (keep using them): ${assetList.map(a => `${a.id} = ${a.description}`).join('; ')}` : '';
+  return `The current project:\n\`\`\`html\n${code}\n\`\`\`${pics}\n\nChange requested: ${prompt}\nReturn the whole updated file.`;
+}
+
 export function createAI(cloud) {
-  if (!cloud) return null;
   const url = SUPABASE_URL + '/functions/v1/ai';
 
   async function headers() {
+    if (!cloud) throw Object.assign(new Error('הענן לא מחובר'), { code: 'login' });
     const { data } = await cloud.client.auth.getSession();
     const token = data.session?.access_token;
     if (!token) throw Object.assign(new Error('צריך להתחבר כדי להשתמש ב-AI'), { code: 'login' });
@@ -110,20 +118,25 @@ export function createAI(cloud) {
 
   /**
    * Builds or changes a project.
+   * where: "auto" (cloud, and the device model when the cloud can't), "cloud" or "device".
    * @param {{prompt: string, code?: string, assets?: object, projectId: string, signal?: AbortSignal,
-   *   onProgress: (p: {phase: string, text: string, message: string, html: string, images: object}) => void}} opts
+   *   where?: string, deviceKey?: string, deviceReady?: boolean,
+   *   onProgress: (p: {phase: string, provider: string, load: object, text: string, message: string, html: string, images: object}) => void}} opts
    */
   async function build(opts) {
-    const { prompt, code = '', assets = {}, projectId, signal, onProgress } = opts;
+    const { prompt, code = '', assets = {}, projectId, signal, onProgress, where = 'auto', deviceKey = 'strong', deviceReady = false } = opts;
     let text = '';
     let phase = 'thinking';
     let provider = '';
+    let load = null;
+    let note = '';
+    const cloudOK = !!cloud?.user && navigator.onLine;
     const images = {}; // id -> {status, url?, kind, description, error?}
     const jobs = [];
     let planSeen = false;
     const report = () => {
       const a = parseAnswer(text);
-      onProgress({ phase, provider, text, message: a.message, html: a.html, images });
+      onProgress({ phase, provider, load, text, message: a.message, html: a.html, images });
     };
     const startImages = (plan) => {
       const style = plan.style || '';
@@ -145,22 +158,52 @@ export function createAI(cloud) {
       }
     };
     const onText = (piece) => {
+      if (phase !== 'writing' && phase !== 'continuing') phase = 'writing';
       text += piece;
       if (!planSeen && /<\/assets>/.test(text)) {
         planSeen = true;
-        startImages(parseAnswer(text).plan || {});
+        // pictures are drawn on the server, so only when the cloud is reachable
+        if (cloudOK) startImages(parseAnswer(text).plan || {});
       }
       report();
     };
     const onStatus = (s, who) => { phase = s; if (who) provider = who; report(); };
     const assetList = Object.entries(assets).map(([id, a]) => ({ id, kind: a.kind, description: a.description }));
 
-    let ended = await streamOnce({ prompt, code, assets: assetList }, onText, onStatus, signal);
-    // A long answer can outlast one server request: ask Claude to carry on from where it stopped.
-    for (let i = 0; i < 3 && ended !== 'end_turn' && !parseAnswer(text).complete; i++) {
-      phase = 'continuing';
+    const runCloud = async () => {
+      let ended = await streamOnce({ prompt, code, assets: assetList }, onText, onStatus, signal);
+      // A long answer can outlast one server request: ask the AI to carry on from where it stopped.
+      for (let i = 0; i < 3 && ended !== 'end_turn' && !parseAnswer(text).complete; i++) {
+        phase = 'continuing';
+        report();
+        ended = await streamOnce({ prompt, code, assets: assetList, partial: text }, onText, onStatus, signal);
+      }
+    };
+    const runDevice = async () => {
+      provider = 'device';
+      phase = 'loading';
       report();
-      ended = await streamOnce({ prompt, code, assets: assetList, partial: text }, onText, onStatus, signal);
+      await device.generate({
+        key: deviceKey,
+        user: deviceRequest(prompt, code, assetList),
+        onText,
+        onProgress: (l) => { load = l; if (phase === 'loading') report(); },
+        signal,
+      });
+    };
+
+    if (where === 'device') await runDevice();
+    else if (where === 'auto' && deviceReady && !cloudOK) await runDevice();
+    else {
+      if (!cloudOK) throw Object.assign(new Error(navigator.onLine ? 'צריך להתחבר כדי להשתמש ב-AI בענן' : 'אין חיבור לאינטרנט'), { code: 'login' });
+      try {
+        await runCloud();
+      } catch (err) {
+        // the cloud couldn't start (daily limit, server down...): the device model takes over
+        if (where !== 'auto' || !deviceReady || text.trim() || signal?.aborted) throw err;
+        note = err.message;
+        await runDevice();
+      }
     }
     const answer = parseAnswer(text);
     if (!answer.html.trim()) throw new Error(answer.message || 'ה-AI לא החזיר קוד. נסה לנסח אחרת');
@@ -171,7 +214,7 @@ export function createAI(cloud) {
     for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
     phase = 'done';
     report();
-    return { message: answer.message, code: answer.html, assets: merged, images, cut: !answer.complete };
+    return { message: answer.message, code: answer.html, assets: merged, images, cut: !answer.complete, provider, note };
   }
 
   return { build };

@@ -5,6 +5,7 @@ import { assist } from './assistant.js';
 import { TEMPLATES } from './templates.js';
 import { createCloud, errorText } from './cloud.js';
 import { createAI, withAssets, splitAssets, parseAnswer } from './ai.js';
+import { DEVICE_MODELS, deviceSupport, isDownloaded, load as loadDeviceModel, remove as removeDeviceModel, modelInfo } from './device-ai.js';
 
 const PROJECTS_STORE = 'appBuilder.projects';
 const CURRENT_STORE = 'appBuilder.current';
@@ -281,10 +282,12 @@ function progressBubble() {
 
 function showProgress(bubble, p) {
   const lines = p.html ? p.html.split('\n').length : 0;
-  const who = { claude: 'Claude', gemini: 'Gemini', pollinations: 'Pollinations' }[p.provider];
+  const who = { claude: 'Claude', cloudflare: 'Qwen בענן', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר' }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
     ? `${PHASES.writing}${who ? ' (' + who + ')' : ''}... ${lines} שורות`
-    : (PHASES[p.phase] || PHASES.thinking);
+    : p.phase === 'loading'
+      ? `📥 מכין את ה-AI במכשיר... ${p.load ? Math.round(p.load.fraction * 100) + '%' : ''}`
+      : (PHASES[p.phase] || PHASES.thinking);
   bubble.querySelector('.ai-message').textContent = p.message;
   const box = bubble.querySelector('.ai-images');
   for (const [id, img] of Object.entries(p.images)) {
@@ -306,9 +309,12 @@ function setAiBusy(busy) {
 
 async function aiSend(text) {
   if (aiAbort) return;
-  if (!cloud?.user) {
-    addBubble('bot', '👤 כדי להשתמש ב-AI צריך להתחבר (ההרשמה בחינם).');
-    openAuth('login');
+  const where = aiWhere();
+  const deviceReady = !!device.ready[device.key];
+  if (where === 'device' && !deviceReady) { openDevice(); return; }
+  if (!cloud?.user && !(where === 'auto' && deviceReady)) {
+    addBubble('bot', '👤 כדי להשתמש ב-AI בענן צריך להתחבר (ההרשמה בחינם). אפשר גם להוריד AI למכשיר 📱 ולבנות בלי התחברות.');
+    if (cloud) openAuth('login');
     return;
   }
   els.prompt.value = '';
@@ -333,6 +339,7 @@ async function aiSend(text) {
   try {
     const res = await ai.build({
       prompt: text, code, assets, projectId: target.id, signal: aiAbort.signal,
+      where, deviceKey: device.key, deviceReady,
       onProgress: (p) => {
         showProgress(bubble, p);
         if (current === target && p.html) els.code.value = p.html;
@@ -351,6 +358,7 @@ async function aiSend(text) {
     if (title && ['פרויקט AI', 'פרויקט חדש'].includes(target.name)) target.name = title.trim();
     const failed = Object.entries(res.images).filter(([, i]) => i.status === 'failed');
     let reply = res.message || 'מוכן! ✨';
+    if (res.note) reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
     if (failed.length) reply += `\n⚠️ ${failed.length} ציורים לא הצליחו, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
     if (res.cut) reply += '\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש "תמשיך" או גרסה פשוטה יותר.';
     target.messages.push({ role: 'bot', text: reply });
@@ -371,9 +379,90 @@ async function aiSend(text) {
   }
 }
 
+// ----- AI on the device -----
+const device = { key: store.get('appBuilder.deviceModel', null), ready: {}, support: null, busy: false };
+const aiWhere = () => $('aiWhere').value;
+
+async function refreshDevice() {
+  device.support = device.support || await deviceSupport();
+  if (!device.key) device.key = device.support.ok ? device.support.recommended : 'strong';
+  if (device.support.ok) for (const m of DEVICE_MODELS) device.ready[m.key] = await isDownloaded(m.key);
+  const m = modelInfo(device.key);
+  $('deviceBtn').textContent = !device.support.ok ? '📱 לא נתמך כאן' : device.ready[device.key] ? `✅ ${m.name}` : '📱 הורד AI למכשיר';
+}
+
+function renderDeviceDialog() {
+  const s = device.support;
+  $('deviceSupport').textContent = !s ? 'בודק את המכשיר...' : s.ok
+    ? `✅ המכשיר תומך ב-WebGPU${s.gpu ? ' (' + s.gpu + ')' : ''}. זיכרון: בערך ${s.memoryGB}GB.`
+    : '❌ ' + s.reason;
+  const box = $('deviceModels');
+  box.innerHTML = '';
+  for (const m of DEVICE_MODELS) {
+    const l = document.createElement('label');
+    const tag = device.ready[m.key] ? '✅ במכשיר' : s?.recommended === m.key ? '⭐ מומלץ לך' : '';
+    l.innerHTML = `<input type="radio" name="deviceModel" value="${m.key}"><span><b></b><br><small></small></span><span class="tag"></span>`;
+    l.querySelector('b').textContent = `${m.label}: ${m.name}`;
+    l.querySelector('small').textContent = `${m.note} · ${m.gb}GB להורדה`;
+    l.querySelector('.tag').textContent = tag;
+    l.querySelector('input').checked = m.key === device.key;
+    l.querySelector('input').onchange = () => { device.key = m.key; store.set('appBuilder.deviceModel', m.key); refreshDevice(); renderDeviceDialog(); };
+    box.append(l);
+  }
+  $('deviceLoad').disabled = !s?.ok || device.busy;
+  $('deviceLoad').textContent = device.ready[device.key] ? '▶️ הפעל עכשיו' : `⬇️ הורד (${modelInfo(device.key).gb}GB) והפעל`;
+  $('deviceRemove').hidden = !device.ready[device.key];
+}
+
+async function openDevice() {
+  $('deviceMsg').textContent = '';
+  renderDeviceDialog();
+  if (!$('deviceDialog').open) $('deviceDialog').showModal();
+  await refreshDevice();
+  renderDeviceDialog();
+}
+
+$('deviceBtn').onclick = openDevice;
+$('deviceClose').onclick = () => $('deviceDialog').close();
+$('deviceLoad').onclick = async () => {
+  device.busy = true;
+  renderDeviceDialog();
+  const bar = $('deviceBar');
+  bar.hidden = false;
+  try {
+    await loadDeviceModel(device.key, ({ fraction, text }) => {
+      bar.firstElementChild.style.width = Math.round(fraction * 100) + '%';
+      $('deviceMsg').textContent = `${Math.round(fraction * 100)}% · ${text.slice(0, 80)}`;
+    });
+    device.ready[device.key] = true;
+    $('deviceMsg').textContent = `✅ ${modelInfo(device.key).name} מוכן במכשיר! עכשיו אפשר לבנות גם בלי אינטרנט.`;
+    if (aiWhere() === 'cloud') { $('aiWhere').value = 'auto'; store.set('appBuilder.aiWhere', 'auto'); }
+  } catch (err) {
+    $('deviceMsg').textContent = '⚠️ ' + (err?.message || err);
+  } finally {
+    device.busy = false;
+    bar.hidden = true;
+    await refreshDevice();
+    renderDeviceDialog();
+  }
+};
+$('deviceRemove').onclick = async () => {
+  if (!confirm(`למחוק את ${modelInfo(device.key).name} מהמכשיר? (אפשר להוריד שוב בכל זמן)`)) return;
+  await removeDeviceModel(device.key);
+  await refreshDevice();
+  renderDeviceDialog();
+};
+$('aiWhere').value = store.get('appBuilder.aiWhere', 'auto');
+$('aiWhere').onchange = () => {
+  store.set('appBuilder.aiWhere', aiWhere());
+  if (aiWhere() === 'device' && !device.ready[device.key]) openDevice();
+};
+
 function setAiMode(on) {
   aiMode = !!ai && on;
   store.set('appBuilder.aiMode', aiMode);
+  $('aiEngine').hidden = !aiMode;
+  if (aiMode && !device.support) refreshDevice();
   document.querySelectorAll('[data-ai]').forEach(b => b.classList.toggle('on', (b.dataset.ai === 'on') === aiMode));
   els.prompt.placeholder = aiMode ? 'תאר כל משחק או אפליקציה... למשל: משחק נינג\'ה שקופץ בין גגות' : 'מה לבנות? למשל: משחק שתופסים בו חתולים';
   if (current) renderChat();
