@@ -24,7 +24,7 @@
 
   השרת בוחר לבד את המודלים הכי טובים שכל שירות מציע. אפשר לקבע אותם עם `<NAME>_MODELS`. שירות שנגמרה לו המכסה או שנכשל "נח" לזמן מה ומדולג: מכסה יומית עד חצות UTC, הגבלת קצב 10 דקות, תקלה 2 דקות.
 
-  הציורים: Cloudflare FLUX, Together (`TOGETHER_API_KEY`), Hugging Face (`HF_TOKEN`), Gemini, Pollinations. אם השרת לא מצליח, הדפדפן מנסה בעצמו Pollinations ואחר כך AI Horde (מתנדבים, איטי, בלי הגבלה).
+  הציורים: Cloudflare FLUX, Together (`TOGETHER_API_KEY`), Gemini, Pollinations. Hugging Face לא בשרשרת, כי הציור שם דורש קרדיטים בתשלום. אם השרת לא מצליח, הדפדפן מנסה בעצמו Pollinations ואחר כך AI Horde (מתנדבים, איטי, בלי הגבלה).
 
   דורש התחברות, ויש מכסה יומית לכל משתמש (`AI_DAILY_BUILDS`, `AI_DAILY_IMAGES`).
 - **📱 במכשיר**: מודל קוד פתוח (Qwen) יורד פעם אחת לדפדפן ורץ אצל המשתמש עם WebGPU, בתוך Web Worker (`device-ai.js`, `device-ai-worker.js`, הספרייה ב-`vendor/web-llm`). זה חינמי, עובד בלי התחברות ובלי אינטרנט, וצריך מכשיר חזק. אפשר לבחור מודל: Qwen 3.5 4B (2.4GB), Qwen 2.5 Coder 3B (1.7GB), Qwen 3.5 2B (1.1GB) או Qwen 3.5 0.8B (0.4GB).
@@ -35,7 +35,11 @@
 התקנת הענן: מריצים את `supabase/ai.sql` ואחריו את `supabase/premium.sql`, מתקינים את הפונקציה `ai` בלי בדיקת JWT מובנית (הפונקציה בודקת את המשתמש בעצמה), ומוסיפים ב-Edge Functions → Secrets את המפתחות הרצויים.
 
 ## ⭐ AI משודרג (בתשלום)
-המתג **⭐ משודרג** בלוח ה-AI מפעיל את המודל החזק ביותר: Claude, אם יש `ANTHROPIC_API_KEY`. אחרת GLM 5.3 או DeepSeek V4.1 ב-Cloudflare, שדורשים את התוכנית Workers Paid. בתוכנית החינמית של Cloudflare זה gpt-oss עם חשיבה מעמיקה. כל בנייה עולה קרדיט אחד, וההמשכים שלה כלולים. התיקונים האוטומטיים רצים על ה-AI החינמי.
+המתג **⭐ משודרג** בלוח ה-AI מפעיל את המודל החזק ביותר שזמין, לפי הסדר:
+1. Claude, אם יש `ANTHROPIC_API_KEY`.
+2. GLM 5.3 או DeepSeek V4.1 ב-Cloudflare, שדורשים את התוכנית Workers Paid.
+3. gpt-oss עם חשיבה מעמיקה, בתוכנית החינמית של Cloudflare.
+4. Kimi K2 ב-Groq. כל בנייה עולה קרדיט אחד, וההמשכים שלה כלולים. התיקונים האוטומטיים רצים על ה-AI החינמי.
 
 אבטחה: כל ספירת הקרדיטים נעשית בשרת (`supabase/premium.sql`):
 - משתמש יכול רק לקרוא את היתרה שלו ולהפעיל קוד.

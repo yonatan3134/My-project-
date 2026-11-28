@@ -138,6 +138,54 @@ async function admin(body: Record<string, unknown>): Promise<Response> {
     }
     return json(200, out);
   }
+  if (body.action === "providers") {
+    // which code services answer right now, and which models each one picked
+    const out: Record<string, string> = {};
+    for (const p of [...CODE_PROVIDERS, ...PREMIUM_PROVIDERS]) {
+      if (!p.ready()) { out[p.name] = "no key"; continue; }
+      const t = Date.now();
+      let text = "";
+      let models = "";
+      try {
+        const c = COMPAT[p.name];
+        if (c) models = (await pickModels(c)).join(", ") + " | ";
+        await p.run("Answer in Hebrew in one short sentence: what is 2+2?", (x) => { text += x; }, AbortSignal.timeout(60_000));
+        out[p.name] = `ok ${Date.now() - t}ms ${models}${text.replace(/\s+/g, " ").slice(0, 60)}`;
+      } catch (err) {
+        out[p.name] = `failed ${Date.now() - t}ms ${models}${(err as Error).message.slice(0, 200)}`;
+      }
+    }
+    return json(200, out);
+  }
+  if (body.action === "images") {
+    const out: Record<string, string> = {};
+    for (const f of [viaCloudflare, viaTogether, viaGemini, viaPollinations]) {
+      const t = Date.now();
+      try {
+        const img = await f("a cute cartoon cat, flat magenta background", "sprite");
+        out[f.name] = img ? `ok ${Date.now() - t}ms ${img.mime} ${Math.round(img.b64.length * 0.75 / 1024)}KB` : "no key";
+      } catch (err) {
+        out[f.name] = `failed ${Date.now() - t}ms ${(err as Error).message.slice(0, 200)}`;
+      }
+    }
+    return json(200, out);
+  }
+  if (body.action === "probe") {
+    // tries candidate requests against a service; for finding the right address when one changes
+    const out: Record<string, string> = {};
+    for (const c of (body.candidates as { url: string; body: unknown; key: string }[]) ?? []) {
+      const t = Date.now();
+      try {
+        const res = await fetch(c.url, { method: "POST", headers: { Authorization: `Bearer ${Deno.env.get(c.key)}`, "Content-Type": "application/json" }, body: JSON.stringify(c.body), signal: AbortSignal.timeout(60_000) });
+        const type = res.headers.get("content-type") ?? "";
+        const text = type.startsWith("image/") ? `<image ${type}>` : (await res.text()).slice(0, 160);
+        out[c.url] = `${res.status} ${Date.now() - t}ms ${text}`;
+      } catch (err) {
+        out[c.url] = `error ${(err as Error).message.slice(0, 120)}`;
+      }
+    }
+    return json(200, out);
+  }
   return json(400, { error: "unknown admin action" });
 }
 
@@ -186,7 +234,8 @@ function restAfter(name: string, why: string) {
   if (/daily free allocation|neurons|per day|daily/i.test(why)) {
     const midnight = new Date(); midnight.setUTCHours(24, 0, 0, 0);
     ms = midnight.getTime() - now; // daily allowances reset at midnight UTC
-  } else if (/\b(429|402)\b|rate.?limit|quota|exceeded|too many/i.test(why)) ms = 10 * 60_000;
+  } else if (/\b402\b|subscription|billing|purchase|credits|payment/i.test(why)) ms = 6 * 3600_000; // wants payment
+  else if (/\b429\b|rate.?limit|quota|exceeded|too many/i.test(why)) ms = 10 * 60_000;
   else if (/\b5\d\d\b|timeout|timed out|empty answer|network|connection/i.test(why)) ms = 2 * 60_000;
   restingUntil.set(name, now + ms);
 }
@@ -210,10 +259,13 @@ const COMPAT: Record<string, Compat> = {
 
 const modelCache = new Map<string, { at: number; ids: string[] }>();
 /** The best models a service offers right now (names change often), or the ones set in <NAME>_MODELS. */
-async function pickModels(c: Compat): Promise<string[]> {
-  const fixed = Deno.env.get(`${c.name.toUpperCase()}_MODELS`);
+function pickModels(c: Compat): Promise<string[]> {
+  return pickModelsFor(c, c.name);
+}
+async function pickModelsFor(c: Compat, cacheName: string): Promise<string[]> {
+  const fixed = Deno.env.get(`${cacheName.toUpperCase().replace(/-/g, "_")}_MODELS`);
   if (fixed) return fixed.split(",").map((m) => m.trim()).filter(Boolean);
-  const cached = modelCache.get(c.name);
+  const cached = modelCache.get(cacheName);
   if (cached && Date.now() - cached.at < 6 * 3600_000) return cached.ids;
   const res = await fetch(c.listUrl ?? `${c.base}/models`, { headers: { Authorization: `Bearer ${Deno.env.get(c.key)}` }, signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`models list HTTP ${res.status}`);
@@ -228,20 +280,22 @@ async function pickModels(c: Compat): Promise<string[]> {
     if (picked.length >= 3) break;
   }
   if (!picked.length) throw new Error("no suitable model");
-  modelCache.set(c.name, { at: Date.now(), ids: picked });
+  modelCache.set(cacheName, { at: Date.now(), ids: picked });
   return picked;
 }
 
-function compatProvider(c: Compat): CodeProvider {
+function compatProvider(c: Compat, variant?: { name: string; prefer: RegExp[]; extra?: (model: string) => Record<string, unknown> }): CodeProvider {
+  const cfg: Compat = variant ? { ...c, name: c.name, prefer: variant.prefer } : c;
   return {
-    name: c.name,
+    name: variant?.name ?? c.name,
     ready: () => !!Deno.env.get(c.key),
     run: async (msg, emit, signal) => {
       const headers = { Authorization: `Bearer ${Deno.env.get(c.key)}`, "Content-Type": "application/json", ...(c.headers ?? {}) };
       let last = "";
-      for (const model of await pickModels(c)) {
+      const models = variant ? await pickModelsFor(cfg, variant.name) : await pickModels(c);
+      for (const model of models) {
         try {
-          return await openAIStream(`${c.base}/chat/completions`, headers, { model, max_tokens: c.maxTokens }, msg, emit, signal);
+          return await openAIStream(`${c.base}/chat/completions`, headers, { model, max_tokens: c.maxTokens, ...(variant?.extra?.(model) ?? {}) }, msg, emit, signal);
         } catch (err) {
           last = `${model}: ${(err as Error).message}`;
           if ((err as { wrote?: boolean }).wrote) throw err;
@@ -271,6 +325,12 @@ const CODE_PROVIDERS: CodeProvider[] = [
 const PREMIUM_PROVIDERS: CodeProvider[] = [
   { name: "claude", ready: () => !!Deno.env.get("ANTHROPIC_API_KEY"), run: viaClaude },
   { name: "cloudflare-premium", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_MODELS)(m, e, s) },
+  // Kimi K2 on Groq: a strong coding model, and fast; gpt-oss there thinking harder as the next choice
+  compatProvider(COMPAT.groq, {
+    name: "groq-premium",
+    prefer: [/kimi-k2/i, /gpt-oss-120b/i, /qwen.*coder/i],
+    extra: (model) => (/gpt-oss/i.test(model) ? { reasoning_effort: "high" } : {}),
+  }),
 ];
 
 /** The service key: lets the server (and only the server) change credits. */
@@ -532,7 +592,7 @@ async function drawImage(r: ImageReq) {
     ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
     : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
   const errors: string[] = [];
-  const services = [viaCloudflare, viaTogether, viaHuggingFace, viaGemini, viaPollinations];
+  const services = [viaCloudflare, viaTogether, viaGemini, viaPollinations];
   const awake = services.filter((f) => !resting("img:" + f.name));
   for (const provider of awake.length ? awake : services) {
     try {
@@ -613,24 +673,6 @@ async function viaTogether(prompt: string, kind?: string): Promise<Img | null> {
     last = `${model}: no picture`;
   }
   throw new Error(last);
-}
-
-// Hugging Face: FLUX schnell through Inference Providers (small free monthly credit); token from huggingface.co
-async function viaHuggingFace(prompt: string, kind?: string): Promise<Img | null> {
-  const key = Deno.env.get("HF_TOKEN");
-  if (!key) return null;
-  const [width, height] = kind === "background" ? [1024, 576] : [768, 768];
-  const model = Deno.env.get("HF_IMAGE_MODEL") ?? "black-forest-labs/FLUX.1-schnell";
-  const res = await fetch(`https://router.huggingface.co/hf-inference/models/${model}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "image/png" },
-    body: JSON.stringify({ inputs: prompt, parameters: { width, height } }),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const type = res.headers.get("content-type") ?? "";
-  if (!type.startsWith("image/")) throw new Error("answered without a picture");
-  return { mime: type, b64: b64(await res.arrayBuffer()), provider: "huggingface" };
 }
 
 async function viaPollinations(prompt: string, kind?: string): Promise<Img | null> {
