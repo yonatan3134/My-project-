@@ -138,23 +138,41 @@ export function createAI(cloud) {
       const a = parseAnswer(text);
       onProgress({ phase, provider, load, text, message: a.message, html: a.html, images });
     };
+    let queue = Promise.resolve();
+    const drawOne = async (img, kind, style, inBrowser = false) => {
+      const out = inBrowser ? await drawInBrowser(img.description, kind, style, signal) : await draw({ id: img.id, kind, description: img.description }, style, signal);
+      if (out.direct) return { url: out.direct, provider: 'pollinations' }; // could not read the picture: use it as it is
+      const blob = kind === 'sprite' ? await cutOut(out) : await shrink(out, 1280, 'image/jpeg', out.provider === 'pollinations' ? 0.07 : 0);
+      const link = await store(blob, kind === 'sprite' ? 'png' : 'jpg', projectId, img.id);
+      return { url: link, provider: out.provider };
+    };
     const startImages = (plan) => {
       const style = plan.style || '';
       for (const img of (plan.images || []).slice(0, 6)) {
         if (!img || !img.id || !img.description) continue;
         const kind = img.kind === 'background' ? 'background' : 'sprite';
         images[img.id] = { status: 'drawing', kind, description: img.description };
-        jobs.push((async () => {
+        // one picture at a time (free services limit how many run together), with one retry
+        queue = queue.then(async () => {
           try {
-            const out = await draw({ id: img.id, kind, description: img.description }, style, signal);
-            const blob = kind === 'sprite' ? await cutOut(out) : await shrink(out, 1280, 'image/jpeg');
-            const link = await store(blob, kind === 'sprite' ? 'png' : 'jpg', projectId, img.id);
-            images[img.id] = { status: 'done', url: link, kind, description: img.description, provider: out.provider };
+            let got;
+            try { got = await drawOne(img, kind, style); }
+            catch (err) {
+              if (signal?.aborted || err.code === 'quota') throw err;
+              // the server's free services are busy: ask Pollinations straight from this browser
+              try { got = await drawOne(img, kind, style, true); }
+              catch {
+                await new Promise(r => setTimeout(r, 4000));
+                got = await drawOne(img, kind, style, true);
+              }
+            }
+            images[img.id] = { status: 'done', url: got.url, kind, description: img.description, provider: got.provider };
           } catch (err) {
             images[img.id] = { status: 'failed', kind, description: img.description, error: err.message };
           }
           report();
-        })());
+        });
+        jobs.push(queue);
       }
     };
     const onText = (piece) => {
@@ -221,6 +239,38 @@ export function createAI(cloud) {
 }
 
 // ---------- pictures ----------
+/** The same picture request the server sends, for drawing straight from the browser. */
+function imagePrompt(desc, kind, style) {
+  style = style || 'bright, friendly cartoon game art';
+  return kind === 'background'
+    ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
+    : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
+}
+
+/** Draws with Pollinations from the user's own browser (free, no account), when the server can't. */
+async function drawInBrowser(desc, kind, style, signal) {
+  const [w, h] = kind === 'background' ? [1024, 576] : [768, 768];
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt(String(desc).slice(0, 800), kind, style))}?width=${w}&height=${h}&nologo=true&safe=true&private=true&model=flux&seed=${Math.floor(Math.random() * 1e6)}`;
+  let res;
+  try {
+    res = await fetch(url, { signal });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    // the browser may not let the page read the picture; a game can still show it
+    return { direct: url };
+  }
+  if (!res.ok) throw new Error(`Pollinations HTTP ${res.status}`);
+  const blob = await res.blob();
+  if (!blob.type.startsWith('image/')) throw new Error('Pollinations answered without a picture');
+  const b64 = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1]);
+    r.onerror = () => reject(new Error('could not read the picture'));
+    r.readAsDataURL(blob);
+  });
+  return { mime: blob.type, b64, provider: 'pollinations' };
+}
+
 function loadImage(out) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -230,12 +280,14 @@ function loadImage(out) {
   });
 }
 
-async function shrink(out, max, type) {
+/** Scales a picture down; cropBottom (0..1) cuts a strip off the bottom, where some services stamp their name. */
+async function shrink(out, max, type, cropBottom = 0) {
   const img = await loadImage(out);
-  const k = Math.min(1, max / Math.max(img.width, img.height));
+  const srcH = Math.round(img.height * (1 - cropBottom));
+  const k = Math.min(1, max / Math.max(img.width, srcH));
   const c = document.createElement('canvas');
-  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  c.width = Math.round(img.width * k); c.height = Math.round(srcH * k);
+  c.getContext('2d').drawImage(img, 0, 0, img.width, srcH, 0, 0, c.width, c.height);
   return new Promise(r => c.toBlob(r, type, 0.85));
 }
 
@@ -261,6 +313,12 @@ export async function cutOut(out, max = 384) {
   for (let y = 0; y < h; y++) border.push(y * w, y * w + w - 1);
   const med = (ch) => { const v = border.map(i => px[i * 4 + ch]).sort((a, b) => a - b); return v[v.length >> 1]; };
   const bg = [med(0), med(1), med(2)];
+  // Pollinations stamps its name in the bottom-right corner: paint it over with the background first
+  if (out.provider === 'pollinations') {
+    for (let y = Math.floor(h * 0.92); y < h; y++) for (let x = Math.floor(w * 0.7); x < w; x++) {
+      const i = (y * w + x) * 4; px[i] = bg[0]; px[i + 1] = bg[1]; px[i + 2] = bg[2];
+    }
+  }
   const dist = (i) => Math.hypot(px[i * 4] - bg[0], px[i * 4 + 1] - bg[1], px[i * 4 + 2] - bg[2]);
 
   const HARD = 70, SOFT = 150;

@@ -26,3 +26,10 @@ on conflict (id) do nothing;
 drop policy if exists "upload own game assets" on storage.objects;
 create policy "upload own game assets" on storage.objects for insert to authenticated
 with check (bucket_id = 'game-assets' and (storage.foldername(name))[1] = (select auth.uid())::text);
+-- Each user can see and delete the pictures in their own folder.
+drop policy if exists "read own game assets" on storage.objects;
+create policy "read own game assets" on storage.objects for select to authenticated
+using (bucket_id = 'game-assets' and (storage.foldername(name))[1] = (select auth.uid())::text);
+drop policy if exists "delete own game assets" on storage.objects;
+create policy "delete own game assets" on storage.objects for delete to authenticated
+using (bucket_id = 'game-assets' and (storage.foldername(name))[1] = (select auth.uid())::text);

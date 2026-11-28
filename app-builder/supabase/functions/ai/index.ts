@@ -310,7 +310,7 @@ function viaPollinationsText(msg: string, emit: Emit, signal: AbortSignal): Prom
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = Deno.env.get("POLLINATIONS_TOKEN");
   if (token) headers.Authorization = `Bearer ${token}`;
-  return openAIStream("https://text.pollinations.ai/openai", headers, { model: "openai", private: true }, msg, emit, signal);
+  return openAIStream("https://text.pollinations.ai/openai", headers, { model: "openai", private: true, max_tokens: 16000 }, msg, emit, signal);
 }
 
 /** Streams a chat completion from any OpenAI-compatible endpoint. */
@@ -403,13 +403,18 @@ async function viaCloudflare(prompt: string, _kind?: string): Promise<Img | null
 }
 
 async function viaPollinations(prompt: string, kind?: string): Promise<Img | null> {
-  const [w, h] = kind === "background" ? [1280, 720] : [768, 768];
+  const [w, h] = kind === "background" ? [1024, 576] : [768, 768];
   const seed = Math.floor(Math.random() * 1_000_000);
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&nologo=true&safe=true&private=true&model=flux&seed=${seed}`;
   const headers: Record<string, string> = {};
   const token = Deno.env.get("POLLINATIONS_TOKEN");
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
+  let res = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
+  // without an account Pollinations allows few pictures at once: wait a moment and try once more
+  if ([402, 429, 502, 503].includes(res.status)) {
+    await new Promise((r) => setTimeout(r, 3000));
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const type = res.headers.get("content-type") ?? "";
   if (!type.startsWith("image/")) throw new Error("answered without a picture");
