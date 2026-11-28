@@ -26,7 +26,7 @@ const SYSTEM = `You build apps, games and websites for an app-builder used mostl
 Answer in exactly this order:
 1. <message>One or two short, friendly sentences in Hebrew saying what you built or changed, and how to play/use it.</message>
 2. <assets>{"style": "...", "images": [...]}</assets>
-   Pictures you want an image AI to draw for this project. "style" is one shared art style for every picture (e.g. "bright cartoon, thick outlines, soft shading"). Each image is {"id": "player", "kind": "sprite" | "background", "description": "detailed English description of how it looks"}. Sprites are single characters or objects and arrive on a transparent background; a background is a full scene with no characters. Ask only for pictures the project really uses (at most 6), and only new ones: pictures listed under "existing pictures" can be reused by id as they are. For a plain app or site with no need for pictures, use an empty list.
+   Pictures you want an image AI to draw for this project. "style" is one shared art style for every picture (e.g. "bright cartoon, thick outlines, soft shading"). Each image is {"id": "player", "kind": "sprite" | "background", "description": "detailed English description of how it looks"}. Sprites are single characters or objects and arrive on a transparent background; a background is a full scene with no characters. Games look much better with real pictures: for a game, ask for the player, the main characters or objects and a background (usually 3 to 5 pictures, at most 6), and describe each one in English. Ask only for new ones: pictures listed under "existing pictures" can be reused by id as they are. A plain app or site may use an empty list.
 3. The whole HTML file in one \`\`\`html code block. Nothing after it.
 
 The page:
@@ -74,7 +74,8 @@ Deno.serve(async (req) => {
     }
     if (body.action === "code") {
       const partial = typeof body.partial === "string" ? body.partial : "";
-      const used = partial ? await take("continue", DAILY_BUILDS * 3) : await take("build", DAILY_BUILDS);
+      // automatic error fixes and continuations have their own, larger allowance
+      const used = partial ? await take("continue", DAILY_BUILDS * 3) : body.fix ? await take("fix", DAILY_BUILDS * 2) : await take("build", DAILY_BUILDS);
       if (used == null) return json(429, { error: "quota", message: `הגעת למכסת הבניות עם AI להיום (${DAILY_BUILDS}). אפשר להמשיך עם הבלוקים והעוזר הרגיל, ומחר יש עוד 💪` });
       return streamCode(req, body);
     }
@@ -287,7 +288,8 @@ async function viaGeminiText(msg: string, emit: Emit, signal: AbortSignal): Prom
 }
 
 // ----- Cloudflare Workers AI: open-source models, free daily allowance -----
-const CLOUDFLARE_CODE_MODELS = (Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/qwen/qwen2.5-coder-32b-instruct,@cf/openai/gpt-oss-120b,@cf/meta/llama-4-scout-17b-16e-instruct")
+// gpt-oss writes good Hebrew and code; Qwen Coder is a fallback (strong code, weaker Hebrew).
+const CLOUDFLARE_CODE_MODELS = (Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/openai/gpt-oss-120b,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/meta/llama-4-scout-17b-16e-instruct")
   .split(",").map((m) => m.trim()).filter(Boolean);
 
 async function viaCloudflareText(msg: string, emit: Emit, signal: AbortSignal): Promise<string> {

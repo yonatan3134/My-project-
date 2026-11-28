@@ -4,7 +4,7 @@ import { buildHtml } from './runtime.js';
 import { assist } from './assistant.js';
 import { TEMPLATES } from './templates.js';
 import { createCloud, errorText } from './cloud.js';
-import { createAI, withAssets, splitAssets, parseAnswer } from './ai.js';
+import { createAI, withAssets, splitAssets, parseAnswer, withReporter, testRun } from './ai.js';
 import { DEVICE_MODELS, deviceSupport, isDownloaded, load as loadDeviceModel, remove as removeDeviceModel, modelInfo } from './device-ai.js';
 
 const PROJECTS_STORE = 'appBuilder.projects';
@@ -121,7 +121,7 @@ function render() {
     current.html = html;
     els.code.value = html;
   }
-  els.frame.srcdoc = html;
+  showInFrame(html);
 }
 
 function scheduleRender() {
@@ -348,12 +348,38 @@ async function aiSend(text) {
           previewed = true;
           const done = { ...assets };
           for (const [id, img] of Object.entries(p.images)) if (img.status === 'done') done[id] = img;
-          els.frame.srcdoc = withAssets(parseAnswer(p.text).html, done);
+          showInFrame(withAssets(parseAnswer(p.text).html, done));
           setMobileView('preview');
         }
       },
     });
     target.html = withAssets(res.code, res.assets);
+
+    // Play the game like a player would; if it hits errors, the AI fixes them (up to two rounds).
+    let fixed = 0;
+    let errors = [];
+    for (let round = 1; round <= 2; round++) {
+      bubble.querySelector('.ai-status').textContent = '🧪 בודק את המשחק...';
+      errors = await testRun(target.html, els.frame.getAttribute('sandbox'));
+      if (!errors.length || aiAbort.signal.aborted) break;
+      bubble.querySelector('.ai-status').textContent = `🔧 מצאתי שגיאה ומתקן (${round}/2): ${errors[0].slice(0, 80)}`;
+      const parts = splitAssets(target.html);
+      try {
+        const repair = await ai.build({
+          prompt: `When the page runs and someone starts playing, it throws these JavaScript errors: ${errors.join(' | ')}. Find the cause and fix it. Keep everything else the same.`,
+          code: parts.code, assets: parts.assets, projectId: target.id, signal: aiAbort.signal,
+          where, deviceKey: device.key, deviceReady, fix: true,
+          onProgress: (p) => { if (current === target && p.html) els.code.value = p.html; },
+        });
+        target.html = withAssets(repair.code, repair.assets);
+        fixed = round;
+        errors = [];
+      } catch {
+        break;
+      }
+    }
+    if (fixed && !errors.length) errors = await testRun(target.html, els.frame.getAttribute('sandbox'));
+
     const title = (res.code.match(/<title>([^<]{1,60})<\/title>/i) || [])[1];
     if (title && ['פרויקט AI', 'פרויקט חדש'].includes(target.name)) target.name = title.trim();
     const failed = Object.entries(res.images).filter(([, i]) => i.status === 'failed');
@@ -361,11 +387,14 @@ async function aiSend(text) {
     if (res.note) reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
     if (failed.length) reply += `\n⚠️ ${failed.length} ציורים לא הצליחו, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
     if (res.cut) reply += '\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש "תמשיך" או גרסה פשוטה יותר.';
+    if (fixed && !errors.length) reply += `\n🔧 בדקתי את המשחק ותיקנתי ${fixed > 1 ? 'כמה שגיאות' : 'שגיאה'} שמצאתי.`;
+    else if (errors.length) reply += `\n⚠️ נשארה שגיאה: ${errors[0].slice(0, 100)}. אפשר ללחוץ על "🔧 תקן שגיאה".`;
+    else reply += '\n🧪 בדקתי: המשחק נטען ורץ בלי שגיאות.';
     target.messages.push({ role: 'bot', text: reply });
     bubble.querySelector('.ai-status').textContent = PHASES.done;
     bubble.querySelector('.ai-message').textContent = reply;
     save(target);
-    if (current === target) { els.code.value = target.html; renderProjects(); els.frame.srcdoc = target.html; setMobileView('preview'); }
+    if (current === target) { els.code.value = target.html; renderProjects(); showInFrame(target.html); setMobileView('preview'); }
   } catch (err) {
     const msg = aiAbort?.signal.aborted ? 'הבנייה נעצרה.' : (err.message || String(err));
     bubble.className = 'msg err';
@@ -531,7 +560,7 @@ els.code.addEventListener('input', () => {
   current.html = els.code.value;
   save();
   clearTimeout(renderTimer);
-  renderTimer = setTimeout(() => { els.frame.srcdoc = current.html; }, 800);
+  renderTimer = setTimeout(() => { showInFrame(current.html); }, 800);
 });
 els.toCodeBtn.onclick = () => {
   if (!confirm('להמיר את הפרויקט לקוד חופשי? אחרי זה לא תוכל לערוך אותו בבלוקים (העותק בבלוקים יישמר כפרויקט נפרד).')) return;
@@ -541,6 +570,24 @@ els.toCodeBtn.onclick = () => {
 };
 
 $('runBtn').onclick = () => { els.frame.srcdoc = ''; render(); };
+
+// ----- errors in the running app: show a fix button -----
+let frameErrors = [];
+function showInFrame(html) {
+  frameErrors = [];
+  $('fixBtn').hidden = true;
+  els.frame.srcdoc = withReporter(html);
+}
+addEventListener('message', (e) => {
+  if (e.source !== els.frame.contentWindow || e.data?.type !== 'app-error') return;
+  if (!frameErrors.includes(e.data.message)) frameErrors.push(e.data.message);
+  $('fixBtn').hidden = current?.mode !== 'code';
+  $('fixBtn').title = frameErrors.join('\n');
+});
+$('fixBtn').onclick = () => {
+  if (!aiMode) setAiMode(true);
+  aiSend(`תקן את השגיאה במשחק: ${frameErrors.slice(0, 3).join(' | ')}`);
+};
 $('downloadBtn').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([currentHtml()], { type: 'text/html' }));

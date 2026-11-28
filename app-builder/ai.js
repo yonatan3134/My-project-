@@ -124,7 +124,7 @@ export function createAI(cloud) {
    *   onProgress: (p: {phase: string, provider: string, load: object, text: string, message: string, html: string, images: object}) => void}} opts
    */
   async function build(opts) {
-    const { prompt, code = '', assets = {}, projectId, signal, onProgress, where = 'auto', deviceKey = 'strong', deviceReady = false } = opts;
+    const { prompt, code = '', assets = {}, projectId, signal, onProgress, where = 'auto', deviceKey = 'strong', deviceReady = false, fix = false } = opts;
     let text = '';
     let phase = 'thinking';
     let provider = '';
@@ -189,12 +189,12 @@ export function createAI(cloud) {
     const assetList = Object.entries(assets).map(([id, a]) => ({ id, kind: a.kind, description: a.description }));
 
     const runCloud = async () => {
-      let ended = await streamOnce({ prompt, code, assets: assetList }, onText, onStatus, signal);
+      let ended = await streamOnce({ prompt, code, assets: assetList, fix }, onText, onStatus, signal);
       // A long answer can outlast one server request: ask the AI to carry on from where it stopped.
       for (let i = 0; i < 3 && ended !== 'end_turn' && !parseAnswer(text).complete; i++) {
         phase = 'continuing';
         report();
-        ended = await streamOnce({ prompt, code, assets: assetList, partial: text }, onText, onStatus, signal);
+        ended = await streamOnce({ prompt, code, assets: assetList, partial: text, fix }, onText, onStatus, signal);
       }
     };
     const runDevice = async () => {
@@ -236,6 +236,48 @@ export function createAI(cloud) {
   }
 
   return { build };
+}
+
+// ---------- testing a game for errors ----------
+// Runs first in the page: reports JavaScript errors to the builder and, in test mode, presses
+// "start", taps the middle and tries the keys, so errors that only appear while playing show up too.
+const REPORTER = `<script id="app-reporter">(function(){
+var test=/*TEST*/false,errs=[];
+function add(m){m=String(m).slice(0,300);if(errs.indexOf(m)<0&&errs.length<5){errs.push(m);try{parent.postMessage({type:'app-error',message:m,test:test},'*')}catch(e){}}}
+addEventListener('error',function(e){add((e.message||'Error')+(e.lineno?' (line '+e.lineno+')':''))});
+addEventListener('unhandledrejection',function(e){add('Unhandled promise: '+(e.reason&&e.reason.message||e.reason))});
+if(!test)return;
+addEventListener('load',function(){setTimeout(function(){try{
+var b=[].slice.call(document.querySelectorAll('button,[role=button]')).find(function(x){return /התחל|שחק|start|play|go|▶/i.test(x.textContent)});
+if(b)b.click();
+var x=innerWidth/2,y=innerHeight/2,t=document.elementFromPoint(x,y)||document.body;
+['pointerdown','mousedown','touchstart','pointerup','mouseup','click'].forEach(function(n){try{t.dispatchEvent(n.indexOf('touch')==0?new Event(n,{bubbles:true}):new MouseEvent(n,{bubbles:true,clientX:x,clientY:y}))}catch(e){}});
+['ArrowRight','ArrowLeft',' ','ArrowUp','Enter'].forEach(function(k,i){setTimeout(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:k,code:k==' '?'Space':k,bubbles:true}));setTimeout(function(){document.dispatchEvent(new KeyboardEvent('keyup',{key:k,code:k==' '?'Space':k,bubbles:true}))},200)},i*250)});
+}catch(e){add(e&&e.message||e)}setTimeout(function(){try{parent.postMessage({type:'app-test-done',errors:errs},'*')}catch(e){}},2600)},600)});
+})();</script>\n`;
+
+/** The page with the error reporter in front of everything else. */
+export function withReporter(html, test = false) {
+  const tag = test ? REPORTER.replace('/*TEST*/false', 'true') : REPORTER;
+  const head = html.match(/<head[^>]*>/i);
+  return head ? html.replace(head[0], head[0] + '\n' + tag) : tag + html;
+}
+
+/** Plays the game for a few seconds in a hidden frame; resolves with the errors it hit. */
+export function testRun(html, sandbox) {
+  return new Promise((resolve) => {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', sandbox);
+    f.setAttribute('aria-hidden', 'true');
+    // inside the window (hidden frames outside it run their animation slowly or not at all)
+    f.style.cssText = 'position:fixed;left:0;bottom:0;width:360px;height:640px;opacity:0;pointer-events:none;z-index:-1;border:0';
+    const finish = (errors) => { removeEventListener('message', onMsg); f.remove(); resolve(errors); };
+    const onMsg = (e) => { if (e.source === f.contentWindow && e.data?.type === 'app-test-done') finish(e.data.errors || []); };
+    addEventListener('message', onMsg);
+    setTimeout(() => finish([]), 15000); // could not tell: don't guess
+    f.srcdoc = withReporter(html, true);
+    document.body.append(f);
+  });
 }
 
 // ---------- pictures ----------
