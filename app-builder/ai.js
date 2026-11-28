@@ -175,8 +175,10 @@ export function createAI(cloud) {
       onProgress({ phase, provider, load, premium, text, message: a.message, html: a.html, images });
     };
     let queue = Promise.resolve();
-    const drawOne = async (img, kind, style, inBrowser = false) => {
-      const out = inBrowser ? await drawInBrowser(img.description, kind, style, signal) : await draw({ id: img.id, kind, description: img.description }, style, signal);
+    const drawOne = async (img, kind, style, inBrowser = '') => {
+      const out = inBrowser === 'horde' ? await drawWithHorde(img.description, kind, style, signal)
+        : inBrowser ? await drawInBrowser(img.description, kind, style, signal)
+        : await draw({ id: img.id, kind, description: img.description }, style, signal);
       if (out.direct) return { url: out.direct, provider: 'pollinations' }; // could not read the picture: use it as it is
       const blob = kind === 'sprite' ? await cutOut(out) : await shrink(out, 1280, 'image/jpeg', out.provider === 'pollinations' ? 0.07 : 0);
       const link = await store(blob, kind === 'sprite' ? 'png' : 'jpg', projectId, img.id);
@@ -195,11 +197,14 @@ export function createAI(cloud) {
             try { got = await drawOne(img, kind, style); }
             catch (err) {
               if (signal?.aborted || err.code === 'quota') throw err;
-              // the server's free services are busy: ask Pollinations straight from this browser
-              try { got = await drawOne(img, kind, style, true); }
-              catch {
-                await new Promise(r => setTimeout(r, 4000));
-                got = await drawOne(img, kind, style, true);
+              // the server's free services are busy: ask Pollinations straight from this browser,
+              // and as a last resort the AI Horde volunteers (slow, but no limits)
+              try { got = await drawOne(img, kind, style, 'pollinations'); }
+              catch (e2) {
+                if (signal?.aborted) throw e2;
+                images[img.id] = { ...images[img.id], status: 'drawing', note: 'horde' };
+                report();
+                got = await drawOne(img, kind, style, 'horde');
               }
             }
             images[img.id] = { status: 'done', url: got.url, kind, description: img.description, provider: got.provider };
@@ -333,6 +338,40 @@ function imagePrompt(desc, kind, style) {
   return kind === 'background'
     ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
     : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
+}
+
+/** AI Horde: a volunteer network, free and without an account. A picture can take a minute or more. */
+async function drawWithHorde(desc, kind, style, signal) {
+  const base = 'https://aihorde.net/api/v2';
+  const headers = { apikey: '0000000000', 'Client-Agent': 'app-builder:1.0:anonymous', 'Content-Type': 'application/json' };
+  const [width, height] = kind === 'background' ? [768, 448] : [512, 512];
+  const start = await fetch(`${base}/generate/async`, {
+    method: 'POST', headers, signal,
+    body: JSON.stringify({ prompt: imagePrompt(String(desc).slice(0, 700), kind, style), params: { width, height, steps: 20, n: 1 }, nsfw: false, censor_nsfw: true, r2: true }),
+  });
+  if (!start.ok) throw new Error(`AI Horde HTTP ${start.status}`);
+  const { id } = await start.json();
+  if (!id) throw new Error('AI Horde did not start');
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r, j) => { const t = setTimeout(r, 5000); signal?.addEventListener('abort', () => { clearTimeout(t); j(new Error('הבנייה נעצרה.')); }); });
+    const check = await (await fetch(`${base}/generate/check/${id}`, { headers, signal })).json();
+    if (check.faulted) throw new Error('AI Horde failed');
+    if (!check.done) continue;
+    const status = await (await fetch(`${base}/generate/status/${id}`, { headers, signal })).json();
+    const g = status.generations?.[0];
+    if (!g?.img || g.censored) throw new Error('AI Horde returned no picture');
+    if (!g.img.startsWith('http')) return { mime: 'image/webp', b64: g.img, provider: 'horde' };
+    try {
+      const res = await fetch(g.img, { signal });
+      const blob = await res.blob();
+      const b64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = reject; r.readAsDataURL(blob); });
+      return { mime: blob.type || 'image/webp', b64, provider: 'horde' };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return { direct: g.img }; // the browser may not let the page read it; the game can still show it
+    }
+  }
+  throw new Error('AI Horde took too long');
 }
 
 /** Draws with Pollinations from the user's own browser (free, no account), when the server can't. */

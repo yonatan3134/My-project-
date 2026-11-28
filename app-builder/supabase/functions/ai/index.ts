@@ -177,10 +177,92 @@ type CodeProvider = { name: string; ready: () => boolean; run: (msg: string, emi
 
 const cloudflareReady = () => !!(Deno.env.get("CLOUDFLARE_ACCOUNT_ID") && Deno.env.get("CLOUDFLARE_API_TOKEN"));
 
-// Free AI, tried in order. The first one that answers writes the code; if one fails before writing anything, the next one tries.
+// ----- "resting": a service that ran out of its free allowance or broke is skipped for a while -----
+const restingUntil = new Map<string, number>();
+const resting = (name: string) => (restingUntil.get(name) ?? 0) > Date.now();
+function restAfter(name: string, why: string) {
+  const now = Date.now();
+  let ms = 30 * 60_000; // a wrong key or no access: try again in half an hour
+  if (/daily free allocation|neurons|per day|daily/i.test(why)) {
+    const midnight = new Date(); midnight.setUTCHours(24, 0, 0, 0);
+    ms = midnight.getTime() - now; // daily allowances reset at midnight UTC
+  } else if (/\b(429|402)\b|rate.?limit|quota|exceeded|too many/i.test(why)) ms = 10 * 60_000;
+  else if (/\b5\d\d\b|timeout|timed out|empty answer|network|connection/i.test(why)) ms = 2 * 60_000;
+  restingUntil.set(name, now + ms);
+}
+
+// ----- free services that speak the OpenAI chat format; each one is used only when its key is set -----
+type Compat = { name: string; base: string; key: string; prefer: RegExp[]; avoid?: RegExp; onlyFree?: boolean; listUrl?: string; maxTokens: number; headers?: Record<string, string> };
+const COMPAT: Record<string, Compat> = {
+  cerebras: { name: "cerebras", base: "https://api.cerebras.ai/v1", key: "CEREBRAS_API_KEY", maxTokens: 16000,
+    prefer: [/qwen-?3.*coder/i, /gpt-oss-120b/i, /glm/i, /qwen-?3.*235/i, /llama-?4.*maverick/i, /llama-?3\.3-70b/i] },
+  groq: { name: "groq", base: "https://api.groq.com/openai/v1", key: "GROQ_API_KEY", maxTokens: 16000,
+    prefer: [/gpt-oss-120b/i, /kimi-k2/i, /qwen.*coder/i, /llama-?4.*maverick/i, /qwen3-32b/i, /llama-3\.3-70b/i],
+    avoid: /whisper|guard|tts|playai|distil|compound|orpheus/i },
+  openrouter: { name: "openrouter", base: "https://openrouter.ai/api/v1", key: "OPENROUTER_API_KEY", maxTokens: 16000, onlyFree: true,
+    prefer: [/qwen3?-coder/i, /deepseek/i, /kimi/i, /gpt-oss-120b/i, /glm/i, /llama-?4/i, /qwen/i], headers: { "X-Title": "App Builder" } },
+  mistral: { name: "mistral", base: "https://api.mistral.ai/v1", key: "MISTRAL_API_KEY", maxTokens: 16000,
+    prefer: [/^codestral-latest$/i, /^devstral/i, /^mistral-large-latest$/i, /^mistral-medium-latest$/i] },
+  // GitHub Models' free tier answers at most ~4,000 tokens, so it suits fixes more than whole games
+  github: { name: "github", base: "https://models.github.ai/inference", key: "GITHUB_MODELS_TOKEN", listUrl: "https://models.github.ai/catalog/models", maxTokens: 4000,
+    prefer: [/gpt-4\.1$/i, /deepseek-v3/i, /gpt-4o$/i, /llama-?4.*maverick/i] },
+};
+
+const modelCache = new Map<string, { at: number; ids: string[] }>();
+/** The best models a service offers right now (names change often), or the ones set in <NAME>_MODELS. */
+async function pickModels(c: Compat): Promise<string[]> {
+  const fixed = Deno.env.get(`${c.name.toUpperCase()}_MODELS`);
+  if (fixed) return fixed.split(",").map((m) => m.trim()).filter(Boolean);
+  const cached = modelCache.get(c.name);
+  if (cached && Date.now() - cached.at < 6 * 3600_000) return cached.ids;
+  const res = await fetch(c.listUrl ?? `${c.base}/models`, { headers: { Authorization: `Bearer ${Deno.env.get(c.key)}` }, signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`models list HTTP ${res.status}`);
+  const out = await res.json() as { data?: { id: string }[] } | { id: string }[];
+  let ids = (Array.isArray(out) ? out : out.data ?? []).map((m) => m.id).filter(Boolean);
+  if (c.onlyFree) ids = ids.filter((id) => id.endsWith(":free"));
+  if (c.avoid) ids = ids.filter((id) => !c.avoid!.test(id));
+  const picked: string[] = [];
+  for (const re of c.prefer) {
+    const hit = ids.filter((id) => re.test(id) && !picked.includes(id)).sort((a, b) => a.length - b.length)[0];
+    if (hit) picked.push(hit);
+    if (picked.length >= 3) break;
+  }
+  if (!picked.length) throw new Error("no suitable model");
+  modelCache.set(c.name, { at: Date.now(), ids: picked });
+  return picked;
+}
+
+function compatProvider(c: Compat): CodeProvider {
+  return {
+    name: c.name,
+    ready: () => !!Deno.env.get(c.key),
+    run: async (msg, emit, signal) => {
+      const headers = { Authorization: `Bearer ${Deno.env.get(c.key)}`, "Content-Type": "application/json", ...(c.headers ?? {}) };
+      let last = "";
+      for (const model of await pickModels(c)) {
+        try {
+          return await openAIStream(`${c.base}/chat/completions`, headers, { model, max_tokens: c.maxTokens }, msg, emit, signal);
+        } catch (err) {
+          last = `${model}: ${(err as Error).message}`;
+          if ((err as { wrote?: boolean }).wrote) throw err;
+          if (/\b(401|403)\b/.test(last)) break; // the key itself is the problem
+        }
+      }
+      throw new Error(last);
+    },
+  };
+}
+
+// Free AI, tried in order: the fastest first (an answer must fit in one server request of ~150 seconds).
+// Only services with a key take part; the first one that answers writes the code.
 const CODE_PROVIDERS: CodeProvider[] = [
+  compatProvider(COMPAT.cerebras),
+  compatProvider(COMPAT.groq),
   { name: "cloudflare", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_CODE_MODELS)(m, e, s) },
+  compatProvider(COMPAT.openrouter),
+  compatProvider(COMPAT.mistral),
   { name: "gemini", ready: () => !!Deno.env.get("GEMINI_API_KEY"), run: viaGeminiText },
+  compatProvider(COMPAT.github),
   { name: "pollinations", ready: () => true, run: viaPollinationsText },
 ];
 
@@ -217,8 +299,11 @@ function streamCode(req: Request, body: Record<string, unknown>, providers: Code
       try {
         send({ t: "status", v: "thinking" });
         if (opts.job) send({ t: "job", v: opts.job, premium: !!opts.premium });
-        for (const p of providers) {
-          if (!p.ready() || req.signal.aborted) continue;
+        const usable = providers.filter((p) => p.ready());
+        // if every service is resting, try them anyway rather than give up
+        const awake = usable.filter((p) => !resting(p.name));
+        for (const p of awake.length ? awake : usable) {
+          if (req.signal.aborted) continue;
           let wrote = false;
           try {
             const stop = await p.run(msg, (text) => {
@@ -230,6 +315,7 @@ function streamCode(req: Request, body: Record<string, unknown>, providers: Code
           } catch (err) {
             const why = (err as Error).message.slice(0, 200);
             console.error(`code via ${p.name} failed: ${why}`);
+            if (!req.signal.aborted) restAfter(p.name, why);
             // Part of the answer already went out: stop here, the browser asks to continue from it.
             if (wrote) { send({ t: "done", stop: "cut", provider: p.name }); return; }
             errors.push(`${p.name}: ${why}`);
@@ -446,12 +532,16 @@ async function drawImage(r: ImageReq) {
     ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
     : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
   const errors: string[] = [];
-  for (const provider of [viaCloudflare, viaGemini, viaPollinations]) {
+  const services = [viaCloudflare, viaTogether, viaHuggingFace, viaGemini, viaPollinations];
+  const awake = services.filter((f) => !resting("img:" + f.name));
+  for (const provider of awake.length ? awake : services) {
     try {
       const img = await provider(prompt, r.kind);
       if (img) return img;
     } catch (err) {
-      errors.push(`${provider.name}: ${(err as Error).message.slice(0, 160)}`);
+      const why = (err as Error).message.slice(0, 160);
+      errors.push(`${provider.name}: ${why}`);
+      restAfter("img:" + provider.name, why);
     }
   }
   throw new Error("no image service answered (" + errors.join(" | ") + ")");
@@ -502,6 +592,45 @@ async function viaCloudflare(prompt: string, _kind?: string): Promise<Img | null
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const out = (await res.json()) as { result?: { image?: string } };
   return out.result?.image ? { mime: "image/jpeg", b64: out.result.image, provider: "cloudflare" } : null;
+}
+
+// Together AI: FLUX schnell (has had a free endpoint); key from api.together.ai
+async function viaTogether(prompt: string, kind?: string): Promise<Img | null> {
+  const key = Deno.env.get("TOGETHER_API_KEY");
+  if (!key) return null;
+  const [width, height] = kind === "background" ? [1024, 576] : [768, 768];
+  let last = "";
+  for (const model of (Deno.env.get("TOGETHER_IMAGE_MODELS") ?? "black-forest-labs/FLUX.1-schnell-Free,black-forest-labs/FLUX.1-schnell").split(",")) {
+    const res = await fetch("https://api.together.xyz/v1/images/generations", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: model.trim(), prompt, width, height, steps: 4, n: 1, response_format: "b64_json" }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) { last = `${model} HTTP ${res.status}`; continue; }
+    const out = (await res.json()) as { data?: { b64_json?: string }[] };
+    if (out.data?.[0]?.b64_json) return { mime: "image/png", b64: out.data[0].b64_json, provider: "together" };
+    last = `${model}: no picture`;
+  }
+  throw new Error(last);
+}
+
+// Hugging Face: FLUX schnell through Inference Providers (small free monthly credit); token from huggingface.co
+async function viaHuggingFace(prompt: string, kind?: string): Promise<Img | null> {
+  const key = Deno.env.get("HF_TOKEN");
+  if (!key) return null;
+  const [width, height] = kind === "background" ? [1024, 576] : [768, 768];
+  const model = Deno.env.get("HF_IMAGE_MODEL") ?? "black-forest-labs/FLUX.1-schnell";
+  const res = await fetch(`https://router.huggingface.co/hf-inference/models/${model}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "image/png" },
+    body: JSON.stringify({ inputs: prompt, parameters: { width, height } }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const type = res.headers.get("content-type") ?? "";
+  if (!type.startsWith("image/")) throw new Error("answered without a picture");
+  return { mime: type, b64: b64(await res.arrayBuffer()), provider: "huggingface" };
 }
 
 async function viaPollinations(prompt: string, kind?: string): Promise<Img | null> {

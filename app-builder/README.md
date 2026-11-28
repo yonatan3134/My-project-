@@ -12,7 +12,21 @@
 ## ✨ מצב AI
 בלוח העוזר יש מתג **✨ AI**. מתארים כל משחק, אפליקציה או אתר, וה-AI כותב קובץ HTML שלם ומצייר את הגרפיקה. אחר כך אפשר לבקש ממנו שינויים. בורר "איפה ה-AI רץ" קובע איפה זה קורה:
 
-- **☁️ בענן** (שרת קטן ב-Supabase: `supabase/functions/ai`). כתיבת הקוד עוברת על השירותים לפי הסדר: Claude (רק אם יש `ANTHROPIC_API_KEY`), מודלים בקוד פתוח ב-Cloudflare Workers AI (Qwen Coder ו-gpt-oss, עם מכסה יומית חינמית: `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`), Gemini (המסלול החינמי: `GEMINI_API_KEY`), Pollinations (חינמי, בלי חשבון). הציורים: FLUX ב-Cloudflare, Gemini, Pollinations. דורש התחברות, ויש מכסה יומית לכל משתמש (`AI_DAILY_BUILDS`, `AI_DAILY_IMAGES`).
+- **☁️ בענן** (שרת קטן ב-Supabase: `supabase/functions/ai`). כתיבת הקוד עוברת על השירותים החינמיים לפי הסדר, ומשתתפים רק שירותים שהוגדר להם מפתח ב-Secrets:
+  1. Cerebras: `CEREBRAS_API_KEY`
+  2. Groq: `GROQ_API_KEY`
+  3. Cloudflare Workers AI: `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`
+  4. OpenRouter, רק מודלים חינמיים: `OPENROUTER_API_KEY`
+  5. Mistral: `MISTRAL_API_KEY`
+  6. Gemini: `GEMINI_API_KEY`
+  7. GitHub Models: `GITHUB_MODELS_TOKEN`
+  8. Pollinations: בלי מפתח
+
+  השרת בוחר לבד את המודלים הכי טובים שכל שירות מציע. אפשר לקבע אותם עם `<NAME>_MODELS`. שירות שנגמרה לו המכסה או שנכשל "נח" לזמן מה ומדולג: מכסה יומית עד חצות UTC, הגבלת קצב 10 דקות, תקלה 2 דקות.
+
+  הציורים: Cloudflare FLUX, Together (`TOGETHER_API_KEY`), Hugging Face (`HF_TOKEN`), Gemini, Pollinations. אם השרת לא מצליח, הדפדפן מנסה בעצמו Pollinations ואחר כך AI Horde (מתנדבים, איטי, בלי הגבלה).
+
+  דורש התחברות, ויש מכסה יומית לכל משתמש (`AI_DAILY_BUILDS`, `AI_DAILY_IMAGES`).
 - **📱 במכשיר**: מודל קוד פתוח (Qwen) יורד פעם אחת לדפדפן ורץ אצל המשתמש עם WebGPU, בתוך Web Worker (`device-ai.js`, `device-ai-worker.js`, הספרייה ב-`vendor/web-llm`). זה חינמי, עובד בלי התחברות ובלי אינטרנט, וצריך מכשיר חזק. אפשר לבחור מודל: Qwen 3.5 4B (2.4GB), Qwen 2.5 Coder 3B (1.7GB), Qwen 3.5 2B (1.1GB) או Qwen 3.5 0.8B (0.4GB).
 - **🔀 אוטומטי** (ברירת מחדל): בענן. אם אין התחברות או אינטרנט, או שהמכסה נגמרה, ממשיכים עם ה-AI שבמכשיר, אם הוא הורד.
 

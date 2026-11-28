@@ -284,7 +284,10 @@ function progressBubble() {
 
 function showProgress(bubble, p) {
   const lines = p.html ? p.html.split('\n').length : 0;
-  const who = { claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', cloudflare: 'Cloudflare', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר' }[p.provider];
+  const who = {
+    claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
+    openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר',
+  }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
     ? `${PHASES.writing}${who ? ' (' + who + ')' : ''}... ${lines} שורות`
     : p.phase === 'loading'
@@ -298,7 +301,7 @@ function showProgress(bubble, p) {
     tile.className = 'ai-img ' + img.status;
     tile.title = img.description + (img.error ? '\n⚠️ ' + img.error : '');
     if (img.status === 'done' && !tile.querySelector('img')) { tile.innerHTML = ''; const im = document.createElement('img'); im.src = img.url; im.alt = id; tile.append(im); }
-    else if (img.status === 'drawing') tile.textContent = '🎨 ' + id;
+    else if (img.status === 'drawing') tile.textContent = (img.note === 'horde' ? '⏳ ' : '🎨 ') + id;
     else if (img.status === 'failed') tile.textContent = '⚠️ ' + id;
   }
   els.chat.scrollTop = els.chat.scrollHeight;
