@@ -23,7 +23,7 @@ Rules for the HTML file:
 - One self-contained file with inline CSS and JavaScript. No external files.
 - <html lang="he" dir="rtl">, Hebrew text.
 - Games use a <canvas> that fills the window, requestAnimationFrame, keyboard AND big on-screen touch buttons, a start screen, a score, game over and a restart button.
-- Draw with canvas shapes and emoji (ctx.font = "40px serif"; ctx.fillText("🐱", x, y)).
+- Draw with canvas shapes and emoji (ctx.font = "40px serif"; ctx.fillText("🐱", x, y)). If the request lists pictures in window.ASSETS, they are already loading in window.IMG: if (imgReady(IMG.id)) ctx.drawImage(IMG.id, x, y, w, h); else draw the emoji.
 - Never use localStorage.
 - Keep it short and complete: under 250 lines. Finish the whole file.
 
