@@ -48,6 +48,40 @@ main { display: grid; grid-template-columns: 300px minmax(0, 1fr) minmax(320px, 
 .welcome { white-space: normal; }
 .welcome b { display: block; font-size: 1.05rem; margin-bottom: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.msg.ai-progress { white-space: normal; min-width: 70%; }
+.ai-status { font-weight: 700; margin-bottom: 4px; }
+.ai-message { white-space: pre-wrap; margin: 4px 0; }
+.ai-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ai-img { width: 64px; height: 64px; border-radius: 12px; background: repeating-conic-gradient(#e9e5f7 0 25%, #fff 0 50%) 0 0 / 12px 12px; display: grid; place-items: center; font-size: .7rem; text-align: center; overflow: hidden; border: 1px solid var(--line); color: #555; }
+.ai-img img { max-width: 100%; max-height: 100%; }
+.ai-img.drawing { animation: ai-pulse 1s ease-in-out infinite alternate; }
+@keyframes ai-pulse { from { opacity: .5; } to { opacity: 1; } }
+.ai-engine { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); }
+.ai-engine .premium { font-weight: 700; color: #b7791f; }
+.ai-engine .premium.on { background: linear-gradient(135deg, #ffd93d, #ff9f1c); color: #3b2500; border-color: transparent; }
+dialog h4 { margin: 14px 0 6px; }
+.row-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: end; }
+.row-form input { flex: 1; min-width: 90px; }
+.row-form label { display: grid; gap: 2px; font-size: .8rem; color: var(--muted); flex: 1; }
+dialog .switch { display: flex; gap: 8px; align-items: center; font-weight: 700; margin: 8px 0; }
+#codesOut { background: var(--soft); border-radius: 10px; padding: 8px; font-size: 1rem; white-space: pre-wrap; margin: 6px 0; }
+#codesOut:empty { display: none; }
+.codes { max-height: 180px; overflow: auto; font-size: .85rem; display: grid; gap: 4px; }
+.codes div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--soft); border-radius: 8px; }
+.codes .used { opacity: .5; text-decoration: line-through; }
+.ai-engine select { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 6px; background: var(--soft); }
+.ai-engine .btn-ghost { font-size: .88rem; max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+#deviceDialog .models { display: grid; gap: 6px; margin-bottom: 10px; }
+#deviceDialog label { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; cursor: pointer; }
+#deviceDialog label:has(input:checked) { border-color: var(--pri); background: var(--soft); }
+#deviceDialog label small { color: var(--muted); }
+#deviceDialog label > span:not(.tag) { flex: 1; min-width: 0; line-height: 1.35; }
+#deviceDialog label input { flex: none; }
+#deviceDialog label .tag { margin-inline-start: auto; font-size: .78rem; color: var(--pri); font-weight: 700; white-space: nowrap; }
+#deviceDialog .bar { height: 10px; border-radius: 99px; background: var(--soft); overflow: hidden; margin: 6px 0; }
+#deviceDialog .bar div { height: 100%; width: 0; background: linear-gradient(90deg, var(--pri), var(--pri2)); transition: width .3s; }
+#deviceDialog .who { direction: rtl; text-align: right; font-weight: 400; }
+.msg.err { align-self: stretch; background: #ffe5e6; color: #8a1c20; }
 .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 5px 11px; font-size: .88rem; }
 .chip:hover { border-color: var(--pri); }
 .composer { padding: 10px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: flex-end; }
@@ -123,10 +157,25 @@ nav.mobile { display: none; }
 
   <main id="main" class="v-assistant">
     <section class="panel assistant">
-      <div class="panel-head"><h2>🤖 העוזר</h2></div>
+      <div class="panel-head">
+        <div class="tabs" id="aiTabs">
+          <button data-ai="off" class="on" title="עוזר שבונה מבלוקים, בלי אינטרנט">🧩 עוזר בלוקים</button>
+          <button data-ai="on" id="aiTab" hidden title="AI שכותב קוד ומצייר גרפיקה">✨ AI</button>
+        </div>
+      </div>
+      <div class="ai-engine" id="aiEngine" hidden>
+        <select id="aiWhere" aria-label="איפה ה-AI רץ">
+          <option value="auto">🔀 אוטומטי</option>
+          <option value="cloud">☁️ בענן</option>
+          <option value="device">📱 במכשיר</option>
+        </select>
+        <button class="btn-ghost" id="deviceBtn">📱 AI במכשיר</button>
+        <button class="btn-ghost premium" id="premiumBtn" title="AI משודרג: המודל הכי חזק, בתשלום">⭐ משודרג</button>
+      </div>
       <div class="chat" id="chat"></div>
       <div class="composer">
         <textarea id="prompt" rows="2" placeholder="מה לבנות? למשל: משחק שתופסים בו חתולים"></textarea>
+        <button class="btn-ghost btn-danger" id="stopBtn" hidden title="עצור">⏹</button>
         <button class="btn" id="sendBtn">🚀</button>
       </div>
     </section>
@@ -166,6 +215,7 @@ nav.mobile { display: none; }
           <button data-device="phone" title="טלפון">📱</button>
         </div>
         <div class="grow"></div>
+        <button class="btn-ghost btn-danger" id="fixBtn" hidden>🔧 תקן שגיאה</button>
         <button class="btn-ghost" id="runBtn" title="הפעל מחדש">🔄</button>
         <button class="btn-ghost" id="openBtn" title="פתח בלשונית חדשה">↗️ פתח</button>
         <button class="btn-ghost" id="downloadBtn" title="הורד כקובץ">⬇️ הורד</button>
@@ -182,6 +232,60 @@ nav.mobile { display: none; }
     <button data-view="preview">👀 תוצאה</button>
   </nav>
 </div>
+
+<dialog id="creditsDialog">
+  <button class="close" id="creditsClose" title="סגור" aria-label="סגור">✕</button>
+  <h3>⭐ AI משודרג</h3>
+  <p class="note">המודל הכי חזק שיש לנו, למשחקים מושקעים במיוחד. כל בנייה עולה קרדיט אחד, וההמשכים והתיקונים האוטומטיים שלה כלולים. אם ה-AI לא מצליח להתחיל, הקרדיט חוזר.</p>
+  <p class="who" id="creditsBalance"></p>
+  <label class="switch"><input type="checkbox" id="premiumOn"> להשתמש ב-AI המשודרג בבנייה הבאה</label>
+  <h4>🎟️ יש לך קוד?</h4>
+  <form id="redeemForm" class="row-form">
+    <input id="redeemCode" placeholder="XXXX-XXXX-XXXX" autocomplete="off" dir="ltr">
+    <button class="btn" type="submit">הפעל קוד</button>
+  </form>
+  <p class="err" id="redeemErr"></p>
+  <p class="ok" id="redeemOk"></p>
+  <p class="note" id="buyText"></p>
+  <button class="btn-ghost" id="adminOpen" hidden>🛠️ ניהול קודים</button>
+</dialog>
+
+<dialog id="adminDialog">
+  <button class="close" id="adminClose" title="סגור" aria-label="סגור">✕</button>
+  <h3>🛠️ ניהול קרדיטים</h3>
+  <p class="note">רק אתה רואה את זה. השרת בודק שאתה המנהל, אז אף אחד אחר לא יכול ליצור קודים גם אם ישנה את האתר.</p>
+  <h4>יצירת קודים למכירה</h4>
+  <form id="codesForm" class="row-form">
+    <label>כמה קודים <input type="number" id="codesCount" value="1" min="1" max="50"></label>
+    <label>קרדיטים לקוד <input type="number" id="codesCredits" value="5" min="1" max="200"></label>
+    <input id="codesNote" placeholder="הערה (למשל: נמכר לדני)">
+    <button class="btn" type="submit">צור</button>
+  </form>
+  <pre id="codesOut" dir="ltr"></pre>
+  <h4>לתת קרדיטים לפי מייל</h4>
+  <form id="giveForm" class="row-form">
+    <input id="giveEmail" type="email" placeholder="email@example.com" dir="ltr">
+    <input id="giveCredits" type="number" value="5">
+    <button class="btn" type="submit">תן</button>
+  </form>
+  <p class="ok" id="adminMsg"></p>
+  <h4>קודים אחרונים</h4>
+  <div id="codesList" class="codes"></div>
+</dialog>
+
+<dialog id="deviceDialog">
+  <button class="close" id="deviceClose" title="סגור" aria-label="סגור">✕</button>
+  <h3>📱 AI במכשיר שלך</h3>
+  <p class="note">מודל AI בקוד פתוח (Qwen) יורד פעם אחת לדפדפן ורץ אצלך: בחינם, בלי התחברות, וגם בלי אינטרנט. צריך מכשיר חזק. ההורדה הראשונה גדולה, אז עדיף להוריד ב-WiFi.</p>
+  <p class="who" id="deviceSupport"></p>
+  <div class="models" id="deviceModels"></div>
+  <div class="bar" id="deviceBar" hidden><div></div></div>
+  <p class="ok" id="deviceMsg"></p>
+  <div class="links">
+    <button class="btn" id="deviceLoad">⬇️ הורד והפעל</button>
+    <button class="link btn-danger" id="deviceRemove">🗑️ מחק מהמכשיר</button>
+  </div>
+</dialog>
 
 <dialog id="authDialog">
   <button class="close" id="authClose" title="סגור" aria-label="סגור">✕</button>
