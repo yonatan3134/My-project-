@@ -6,6 +6,7 @@ import { aiKey, modelChain, saveEditedChannels, inviteCode, loadConfig, parseCon
 import { refillChannel, writeNow, type GenContext } from "./content/generator.js";
 import { createLLM, FakeLLM, FallbackLLM, type LLM } from "./content/llm.js";
 import { AiImages } from "./media/aiimage.js";
+import { VideoLibrary } from "./media/library.js";
 import { Control } from "./control.js";
 import { Store, type PostPayload } from "./db.js";
 import { logger } from "./logger.js";
@@ -112,8 +113,10 @@ async function main(): Promise<void> {
     (m) => store.event(now(), "warn", "ai_image", m),
   );
 
-  const media = new DefaultMedia(env.pexelsKey, (m) => store.event(now(), "info", "media_note", m), aiImages);
+  const library = new VideoLibrary(store);
+  const media = new DefaultMedia(env.pexelsKey, (m) => store.event(now(), "info", "media_note", m), aiImages, library);
   const scheduler = new Scheduler({
+    library,
     store,
     config,
     sender,
@@ -327,6 +330,7 @@ async function main(): Promise<void> {
             growth: scheduler.growth(),
             gradual: scheduler.gradual(),
             knowledgeFiles: knowledgeFiles(),
+            videos: library.list().map((v) => ({ id: v.id, name: v.name, credit: v.credit, target: v.target, status: v.status, error: v.error, seconds: v.seconds, posted: v.posted })),
             milestones: store.get("milestones") !== "0",
             events: loadEvents(),
             // a message scheduled for many channels is shown once
@@ -363,6 +367,7 @@ async function main(): Promise<void> {
                 approve: store.get(`approve:${c.id}`) === "1",
                 knowledge: store.get(`knowledge:${c.id}`) ?? "",
                 shabbat: scheduler.shabbat(c.id),
+                videoEvery: store.getNumber(`video_every:${c.id}`) ?? 4,
                 perf: store.kindPerformance(c.id, now()),
               };
             }),
@@ -553,6 +558,24 @@ async function main(): Promise<void> {
           }
         },
         capture: () => ({ posts: JSON.parse(store.get("capture:last") ?? "[]"), frames: JSON.parse(store.get("capture:frames") ?? "[]"), templates: ["question"].filter((k) => store.get(`template:${k}`)) }),
+        uploadVideo: (file, meta) => {
+          const target = meta.target === "all" || config.channels.some((c) => c.id === meta.target) ? meta.target : "all";
+          if (!meta.credit.trim()) return "חסר קרדיט";
+          return { id: library.add(file, { ...meta, target }, now()) };
+        },
+        deleteVideo: (id) => {
+          library.remove(id);
+          return null;
+        },
+        sendVideo: (id) => {
+          const n = scheduler.sendVideoNow(id, now());
+          return n > 0 ? null : "הסרטון עוד לא מוכן, או שאין ערוץ פעיל שהוא מיועד לו";
+        },
+        setVideoEvery: (id, every) => {
+          if (!config.channels.some((c) => c.id === id)) return "ערוץ לא קיים";
+          store.set(`video_every:${id}`, String(Math.max(0, Math.min(50, Math.round(every) || 0))));
+          return null;
+        },
         setShabbat: (id, on) => {
           if (!config.channels.some((c) => c.id === id)) return "ערוץ לא קיים";
           store.set(`shabbat:${id}`, on ? "1" : "0");
