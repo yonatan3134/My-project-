@@ -300,11 +300,14 @@ function showProgress(bubble, p) {
   const lines = p.html ? p.html.split('\n').length : 0;
   const who = {
     claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'cloudflare-top': '⭐ משודרג', 'groq-premium': '⭐ משודרג',
-    'groq-ultra': '🚀 אולטרה', 'cloudflare-ultra': '🚀 אולטרה', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
+    'groq-ultra': '🚀 אולטרה', 'cloudflare-ultra': '🚀 אולטרה', team: '🚀 צוות', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
     openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר',
   }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
     ? `${PHASES.writing}${who ? ' (' + who + ')' : ''}... ${lines} שורות`
+    : p.phase === 'planning' ? '🧠 מודל 1 מתכנן את המשחק: שליטה, מסכים, ניקוד וציורים...'
+    : p.phase === 'team' ? '👷 שלושה מודלים בונים במקביל: ' + (p.team || []).map(m => `${m.label} ${m.state === 'failed' ? '❌' : m.state === 'slow' ? '🐢' : m.state === 'done' ? '✅' : m.state === 'waiting' ? '⏳' : (m.text.split('\n').length + ' שורות')}`).join(' · ')
+    : p.phase === 'judging' ? '🏆 משחק בשלוש הגרסאות ובוחר את הכי טובה...'
     : p.phase === 'loading'
       ? `📥 מכין את ה-AI במכשיר... ${p.load ? Math.round(p.load.fraction * 100) + '%' : ''}`
       : p.phase === 'thinking' && p.premium ? PHASES.thinkingPremium : (PHASES[p.phase] || PHASES.thinking);

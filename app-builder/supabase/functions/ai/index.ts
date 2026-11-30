@@ -105,6 +105,19 @@ Deno.serve(async (req) => {
         refund: async () => { await admin.rpc("refund_premium_job", { p_user: userId, p_job: newJob }); },
       });
     }
+    if (body.action === "code" && body.ultra && body.stage === "plan") {
+      // one Ultra build: the plan is what counts against the daily allowance
+      const used = await take("ultra", DAILY_ULTRA);
+      if (used == null) return json(429, { error: "ultra_quota", message: `נגמרו בניות האולטרה להיום (${DAILY_ULTRA}). ממשיכים עם ה-AI הרגיל, ומחר יש עוד 🚀` });
+      return json(200, await makePlan(String(body.prompt ?? "")));
+    }
+    if (body.action === "code" && body.ultra && body.stage === "build") {
+      const partial = typeof body.partial === "string" ? body.partial : "";
+      const used = partial ? await take("continue", DAILY_BUILDS * 3) : await take("ultra-part", DAILY_ULTRA * 4);
+      if (used == null) return json(429, { error: "quota", message: "הגעת למכסה היומית של בוני האולטרה" });
+      const member = TEAM[Math.abs(Number(body.builder) || 0) % TEAM.length];
+      return streamCode(req, body, member.providers);
+    }
     if (body.action === "code" && body.ultra && !body.fix) {
       // Ultra: the strongest free AI, a few builds a day (continuing one doesn't count)
       const partial = typeof body.partial === "string" ? body.partial : "";
@@ -246,6 +259,13 @@ function userMessage(body: Record<string, unknown>): string {
   } else {
     parts.push(`Build this: ${prompt}`);
   }
+  if (typeof body.plan === "string" && body.plan && !code) {
+    const ids = Array.isArray(body.planImages) ? (body.planImages as { id: string; kind: string; description: string }[]).slice(0, 8) : [];
+    parts.push(`You are one of three programmers building this from the lead designer's plan. Follow the plan closely and make it the best, most polished version you can.\n<plan>\n${body.plan.slice(0, 6000)}\n</plan>`);
+    parts.push(ids.length
+      ? `These pictures are already being drawn. Use exactly these ids and do not ask for new pictures (answer with "images": []): ${JSON.stringify(ids)}`
+      : `There are no pictures for this project; answer with "images": [].`);
+  }
   if (body.patch && code) {
     parts.push(`Answer as a patch, not the whole file: first <message>one short Hebrew sentence</message>, then one block per change:
 <<<<<<< SEARCH
@@ -384,6 +404,61 @@ const ULTRA_PROVIDERS: CodeProvider[] = [
   }),
   { name: "cloudflare-ultra", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_SLOW)(m, e, s) },
   { name: "gemini", ready: () => !!Deno.env.get("GEMINI_API_KEY"), run: viaGeminiText },
+];
+
+// ----- Ultra team: a designer plans, three different models build, the browser picks the best -----
+const PLAN_SYSTEM = `You are the lead game designer of a team that builds single-file HTML games and apps for Hebrew-speaking kids and teens. Three programmers will each build the project from your plan, so make it clear and concrete.
+Answer in exactly this order and nothing else:
+<message>One or two short, friendly Hebrew sentences: what will be built and how to play.</message>
+<assets>{"style": "...", "images": [...]}</assets>
+<plan>...</plan>
+
+<assets>: pictures an image AI will draw. "style" is one shared art style. Each image is {"id": "player", "kind": "sprite" | "background", "description": "detailed English description"}. Sprites are single characters or objects on a transparent background; a background is a full scene without characters. A game usually needs 3 to 5 (the player, the main objects or enemies, a background), at most 6. A plain app or site may have none.
+<plan>: concise English bullet points: the title (in Hebrew); genre and goal; the core loop; controls (keyboard and big on-screen touch buttons); screens (start, playing, game over with play again); scoring, lives and difficulty that grows; how each picture id is used and how big it is on screen; the layout (a canvas filling the screen, the score on top); the feel (smooth animation, particles, screen shake, sounds with the Web Audio API); 2D, or 3D with Three.js only if the user asked for 3D or the idea clearly needs it.`;
+
+const PLANNERS: { name: string; url: () => string; key: () => string | undefined; model: string; extra: Record<string, unknown> }[] = [
+  { name: "groq", url: () => "https://api.groq.com/openai/v1/chat/completions", key: () => Deno.env.get("GROQ_API_KEY"), model: "openai/gpt-oss-120b", extra: { reasoning_effort: "medium", max_tokens: 6000 } },
+  { name: "cloudflare", url: () => `https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/v1/chat/completions`, key: () => Deno.env.get("CLOUDFLARE_API_TOKEN"), model: "@cf/openai/gpt-oss-120b", extra: { reasoning_effort: "medium", max_tokens: 6000 } },
+  { name: "pollinations", url: () => "https://text.pollinations.ai/openai", key: () => Deno.env.get("POLLINATIONS_TOKEN") ?? "", model: "openai", extra: { private: true } },
+];
+
+async function makePlan(prompt: string) {
+  const errors: string[] = [];
+  for (const p of PLANNERS) {
+    const key = p.key();
+    if (key === undefined || resting(`plan:${p.name}`)) continue;
+    let text = "";
+    try {
+      await openAIStream(p.url(), { ...(key ? { Authorization: `Bearer ${key}` } : {}), "Content-Type": "application/json" },
+        { model: p.model, ...p.extra }, `Plan this: ${prompt.slice(0, 4000)}`, (x) => { text += x; }, AbortSignal.timeout(60_000), PLAN_SYSTEM);
+      const plan = (text.match(/<plan>([\s\S]*?)(<\/plan>|$)/) || [])[1]?.trim();
+      if (!plan) throw new Error("no plan in the answer");
+      let assets: { style?: string; images?: unknown[] } = { style: "", images: [] };
+      try { assets = JSON.parse((text.match(/<assets>([\s\S]*?)<\/assets>/) || [])[1] ?? "{}"); } catch { /* keep none */ }
+      return { message: (text.match(/<message>([\s\S]*?)<\/message>/) || [])[1]?.trim() ?? "", assets, plan, provider: p.name };
+    } catch (err) {
+      const why = (err as Error).message.slice(0, 200);
+      errors.push(`${p.name}: ${why.match(/HTTP \d+/)?.[0] ?? why.slice(0, 40)}`);
+      restAfter(`plan:${p.name}`, why);
+    }
+  }
+  throw new Error("המתכנן לא זמין כרגע (" + errors.join(" | ") + ")");
+}
+
+// Three builders, three different models; each has its own backup so one busy service doesn't stop the team.
+const TEAM: { label: string; providers: CodeProvider[] }[] = [
+  { label: "Qwen 3.8", providers: [
+    compatProvider(COMPAT.groq, { name: "groq-qwen", prefer: [/qwen\/qwen3\.\d/i], extra: () => ({ reasoning_effort: "low", max_tokens: 16000 }) }),
+    { name: "cloudflare-qwen", ready: cloudflareReady, run: (m, e, s) => cloudflareText(modelList("@cf/qwen/qwen3.8-27b:low"))(m, e, s) },
+  ] },
+  { label: "gpt-oss", providers: [
+    compatProvider(COMPAT.groq, { name: "groq-oss", prefer: [/gpt-oss-120b/i], extra: () => ({ reasoning_effort: "high" }) }),
+    { name: "cloudflare-oss", ready: cloudflareReady, run: (m, e, s) => cloudflareText(modelList("@cf/openai/gpt-oss-120b:high"))(m, e, s) },
+  ] },
+  { label: "GPT Luna", providers: [
+    { name: "pollinations", ready: () => true, run: viaPollinationsText },
+    { name: "cloudflare", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_CODE_MODELS)(m, e, s) },
+  ] },
 ];
 
 const PREMIUM_PROVIDERS: CodeProvider[] = [
@@ -624,11 +699,11 @@ function viaPollinationsText(msg: string, emit: Emit, signal: AbortSignal): Prom
 }
 
 /** Streams a chat completion from any OpenAI-compatible endpoint. */
-async function openAIStream(url: string, headers: Record<string, string>, extra: Record<string, unknown>, msg: string, emit: Emit, signal: AbortSignal): Promise<string> {
+async function openAIStream(url: string, headers: Record<string, string>, extra: Record<string, unknown>, msg: string, emit: Emit, signal: AbortSignal, system = SYSTEM): Promise<string> {
   const res = await fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ ...extra, stream: true, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: msg }] }),
+    body: JSON.stringify({ ...extra, stream: true, messages: [{ role: "system", content: system }, { role: "user", content: msg }] }),
     signal,
   });
   if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 120)}`);

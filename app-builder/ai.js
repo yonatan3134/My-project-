@@ -90,6 +90,9 @@ function deviceRequest(prompt, code, assetList, patch = false) {
 }
 
 const PICTURE_WAIT_MS = 30000;
+const TEAM_LABELS = ['Qwen 3.8', 'gpt-oss', 'GPT Luna'];
+const TEAM_GRACE_MS = 40000;
+const SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups';
 
 export function createAI(cloud) {
   const url = SUPABASE_URL + '/functions/v1/ai';
@@ -176,9 +179,16 @@ export function createAI(cloud) {
     const images = {}; // id -> {status, url?, kind, description, error?}
     const jobs = [];
     let planSeen = false;
+    let team = null;
+    let planMessage = '';
     const report = () => {
       const a = parseAnswer(text);
-      onProgress({ phase, provider, load, premium, text, message: a.message, html: a.html, images });
+      onProgress({ phase, provider, load, premium, team, text, message: a.message || planMessage, html: a.html, images });
+    };
+    const collect = () => {
+      const merged = { ...assets };
+      for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
+      return merged;
     };
     let queue = Promise.resolve();
     const drawOne = async (img, kind, style, inBrowser = '') => {
@@ -267,6 +277,83 @@ export function createAI(cloud) {
       });
     };
 
+    // Ultra team: a designer plans, three different models build at once, and the best version wins.
+    const runTeam = async () => {
+      phase = 'planning'; provider = 'team'; report();
+      const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'code', ultra: true, stage: 'plan', prompt }), signal });
+      if (!res.ok) throw await failure(res);
+      const plan = await res.json();
+      planMessage = plan.message || '';
+      planSeen = true;
+      startImages(plan.assets || {});
+      const planImages = (plan.assets?.images || []).filter(i => i && i.id).map(i => ({ id: i.id, kind: i.kind, description: i.description }));
+      team = TEAM_LABELS.map(label => ({ label, text: '', state: 'waiting' }));
+      phase = 'team'; report();
+      let last = 0;
+      const tick = () => { if (Date.now() - last > 300) { last = Date.now(); report(); } };
+      // once one builder is done, the others get TEAM_GRACE_MS more; whoever is still writing then drops out
+      let graceTimer = null;
+      const stops = team.map(() => new AbortController());
+      signal?.addEventListener('abort', () => stops.forEach(c => c.abort()));
+      const firstDone = () => {
+        if (graceTimer) return;
+        graceTimer = setTimeout(() => team.forEach((m, i) => { if (m.state === 'writing' || m.state === 'waiting') { m.state = 'slow'; stops[i].abort(); } }), TEAM_GRACE_MS);
+      };
+      await Promise.all(team.map(async (m, i) => {
+        const payload = { prompt, ultra: true, stage: 'build', builder: i, plan: plan.plan, planImages };
+        const add = (piece) => { m.text += piece; if (m.state === 'waiting') m.state = 'writing'; tick(); };
+        try {
+          let ended = await streamOnce(payload, add, () => {}, stops[i].signal);
+          for (let k = 0; k < 2 && ended !== 'end_turn' && !parseAnswer(m.text).complete; k++) {
+            ended = await streamOnce({ ...payload, partial: m.text }, add, () => {}, stops[i].signal);
+          }
+          m.state = parseAnswer(m.text).complete || (ended === 'end_turn' && parseAnswer(m.text).html.trim()) ? 'done' : 'failed';
+          if (m.state === 'done') firstDone();
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          if (m.state !== 'slow') { m.state = 'failed'; m.error = err.message; }
+        }
+        report();
+      }));
+      clearTimeout(graceTimer);
+      const built = team.filter(m => m.state === 'done');
+      if (!built.length) throw new Error(team.map(m => m.error).filter(Boolean)[0] || 'אף אחד מהבונים לא סיים');
+      // the judge: play every version and score it (no errors, shows its pictures, complete, detailed)
+      phase = 'judging'; report();
+      const ready = collect();
+      await Promise.all(built.map(async (m) => {
+        const a = parseAnswer(m.text);
+        m.errors = await testRun(withAssets(a.html, ready), SANDBOX);
+        m.lines = a.html.split('\n').length;
+        m.score = (a.complete ? 20 : -40) - m.errors.length * 25 + Math.min(m.lines, 700) / 10;
+      }));
+      const winner = built.sort((a, b) => b.score - a.score)[0];
+      winner.state = 'winner';
+      text = /<message>/.test(winner.text) ? winner.text : `<message>${planMessage}</message>\n${winner.text}`;
+      const answer = parseAnswer(text);
+      phase = 'drawing'; report();
+      const allDone = Promise.all(jobs);
+      await Promise.race([allDone, new Promise(r => setTimeout(r, PICTURE_WAIT_MS))]);
+      const waiting = Object.values(images).some(i => i.status === 'drawing');
+      phase = 'done'; report();
+      const summary = team.map(m => `${m.label} ${m === winner ? '🏆' : m.state === 'failed' ? '❌' : m.state === 'slow' ? '🐢' : m.errors?.length ? '⚠️' : '✅'}`).join(' · ');
+      return {
+        message: planMessage || answer.message, code: answer.html, assets: collect(), images, cut: !answer.complete, provider: 'team', job: '', team,
+        note: `🏆 שלושה מודלים בנו גרסאות במקביל (${summary}), והגרסה של ${winner.label} ניצחה.`,
+        pending: waiting ? allDone.then(() => { report(); return collect(); }) : null,
+      };
+    };
+    if (ultra && !code && cloudOK && where !== 'device') {
+      try {
+        return await runTeam();
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        if (err.code === 'ultra_quota') { ultra = false; note = '🚀 ' + err.message; }
+        else note = `🚀 הצוות לא הצליח הפעם (${err.message}), אז מודל אחד בנה את זה.`;
+        team = null; text = ''; phase = 'thinking'; report();
+      }
+    }
+
     if (where === 'device') await runDevice();
     else if (where === 'auto' && deviceReady && !cloudOK) await runDevice();
     else {
@@ -295,11 +382,6 @@ export function createAI(cloud) {
     report();
     // Pictures can be slow (free services queue up). Wait a little, then finish with what's ready;
     // the rest arrive through `pending` and are added to the game when they're done.
-    const collect = () => {
-      const merged = { ...assets };
-      for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
-      return merged;
-    };
     const allDone = Promise.all(jobs);
     await Promise.race([allDone, new Promise(r => setTimeout(r, PICTURE_WAIT_MS))]);
     const waiting = Object.values(images).some(i => i.status === 'drawing');
