@@ -56,7 +56,7 @@ const cloud = createCloud({
   },
 });
 const ai = createAI(cloud);
-let aiMode = !!ai && store.get('appBuilder.aiMode', false);
+let aiMode = !!ai && store.get('appBuilder.aiMode2', true);
 let aiAbort = null;
 const userKey = (base) => (cloud?.user ? base + '.' + cloud.user.id : base);
 const normalize = (p) => ({ mode: p.blocks ? 'blocks' : 'code', messages: [], updated: 0, ...p });
@@ -203,7 +203,7 @@ function renderChat() {
   w.className = 'msg bot welcome';
   w.innerHTML = aiMode
     ? '<b>✨ מצב AI</b>תאר כל משחק, אפליקציה או אתר שבא לך. ה-AI כותב את הקוד ומצייר את הגרפיקה, ואחר כך אפשר לבקש ממנו שינויים. כדי להתחיל משהו חדש לוחצים ➕ חדש.'
-    : '<b>היי! 👋 אני העוזר שלך</b>כתוב לי מה לבנות ואני אבנה את זה מבלוקים. אחר כך אפשר לגרור בלוקים ולשנות הכל, או לבקש ממני שינויים.';
+    : '<b>🧩 תבניות מוכנות</b>כאן אני בונה מבלוקים, בלי אינטרנט, מתוך תבניות מוכנות של משחקים ואתרים. אחר כך אפשר לגרור בלוקים ולשנות הכל. כדי לבנות כל דבר שתדמיינו, עם ציורים, עברו ל-✨ AI.';
   const chips = document.createElement('div');
   chips.className = 'chips';
   const ideas = aiMode
@@ -247,6 +247,7 @@ function send(textArg) {
     save();
     loadProject(target);
     if (!result.code) { ws.cleanUp(); showStart(); }
+    offerAI(text);
     return;
   }
 
@@ -261,7 +262,20 @@ function send(textArg) {
   }
   current.messages.push({ role: 'bot', text: result.reply });
   addBubble('bot', result.reply);
+  if (/לא הבנתי/.test(result.reply)) offerAI(text);
   save();
+}
+
+/** The template assistant only knows a few ready-made games; this sends the same request to the real AI. */
+function offerAI(text) {
+  if (!ai) return;
+  const b = document.createElement('button');
+  b.className = 'ai-offer';
+  b.textContent = '✨ תבנה בדיוק את זה עם AI';
+  b.title = 'ה-AI כותב משחק חדש לפי מה שכתבת ומצייר אותו';
+  b.onclick = () => { b.remove(); setAiMode(true); aiSend(text); };
+  els.chat.append(b);
+  els.chat.scrollTop = els.chat.scrollHeight;
 }
 
 // ---------- AI: Claude writes the code, an image AI draws the pictures ----------
@@ -609,7 +623,7 @@ $('giveForm').onsubmit = async (e) => {
 
 function setAiMode(on) {
   aiMode = !!ai && on;
-  store.set('appBuilder.aiMode', aiMode);
+  store.set('appBuilder.aiMode2', aiMode);
   $('aiEngine').hidden = !aiMode;
   if (aiMode && !device.support) refreshDevice();
   document.querySelectorAll('[data-ai]').forEach(b => b.classList.toggle('on', (b.dataset.ai === 'on') === aiMode));
