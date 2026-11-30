@@ -393,7 +393,106 @@ export function createAI(cloud) {
     };
   }
 
-  return { build };
+  // ---------- builds that run on the server by themselves (the app may close meanwhile) ----------
+  /** Asks the server to build. Answers right away with the build's number; the server does the rest. */
+  async function startJob({ prompt, code = '', assets = {}, projectId, level = 'normal', fix = false }) {
+    const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'job-start', prompt, code, assets, projectId, level, fix }) });
+    if (!res.ok) throw await failure(res);
+    return res.json(); // { job, level, mode, note }
+  }
+
+  async function jobAction(action, job) {
+    const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action, job }) });
+    if (!res.ok) throw await failure(res);
+  }
+
+  const JOB_COLUMNS = 'id,project_id,status,stage,mode,level,fix,message,images,provider,note,error,fixes,updated_at,created_at';
+  async function readJob(id, withCode = false) {
+    const [{ data: job, error }, { data: parts }] = await Promise.all([
+      cloud.client.from('ai_jobs').select(JOB_COLUMNS + (withCode ? ',html,assets' : '')).eq('id', id).maybeSingle(),
+      cloud.client.from('ai_job_parts').select('part,label,status,lines,provider,score').eq('job_id', id).order('part'),
+    ]);
+    if (error) throw error;
+    return { job, parts: parts || [] };
+  }
+
+  /** The builds of this account that are still running (started here or on another device). */
+  async function runningJobs() {
+    const since = new Date(Date.now() - 30 * 60000).toISOString();
+    const { data } = await cloud.client.from('ai_jobs').select('id,project_id,fix').eq('status', 'running').gt('created_at', since);
+    return data || [];
+  }
+
+  /**
+   * Follows a server build. onUpdate({job, parts}) runs on every change (job.html is there once the code
+   * is ready); resolves with the last state when the build ends. A build that went quiet gets a nudge.
+   */
+  async function watchJob(id, { onUpdate = () => {}, signal } = {}) {
+    let stamp = '', changed = Date.now(), poked = 0, codeKey = '', code = null;
+    for (;;) {
+      if (signal?.aborted) throw new Error('הבנייה נעצרה.');
+      let r;
+      try {
+        r = await readJob(id);
+      } catch {
+        await new Promise(res => setTimeout(res, 4000)); // offline for a moment
+        continue;
+      }
+      if (!r.job) throw new Error('הבנייה לא נמצאה');
+      const { job } = r;
+      if (job.updated_at !== stamp) { stamp = job.updated_at; changed = Date.now(); }
+      else if (job.status === 'running' && Date.now() - changed > 45000 && Date.now() - poked > 30000) {
+        poked = Date.now();
+        jobAction('job-poke', id).catch(() => {});
+      }
+      // the code itself only when it changed (it is the biggest part)
+      const ready = ['checking', 'final', 'pictures', 'done'].includes(job.stage);
+      const key = ready ? `${job.stage}:${job.fixes}` : '';
+      if (ready && key !== codeKey) {
+        const { data } = await cloud.client.from('ai_jobs').select('html,assets').eq('id', id).maybeSingle();
+        if (data) { code = data; codeKey = key; }
+      }
+      if (code) { job.html = code.html; job.assets = code.assets; }
+      onUpdate(r);
+      if (job.status !== 'running') return r;
+      await new Promise(res => setTimeout(res, 2000));
+    }
+  }
+
+  /** What a server build is doing, in the same shape build() reports. */
+  function progressOf(job, parts) {
+    const team = job.mode === 'team' ? parts.map(p => ({ label: p.label, state: p.status, lines: p.lines, text: '' })) : null;
+    const settled = parts.length && parts.every(p => !['waiting', 'writing'].includes(p.status));
+    const writer = parts[0];
+    const phase = {
+      start: job.mode === 'team' ? 'planning' : job.fix ? 'fixing' : 'thinking',
+      building: job.mode === 'team' ? (settled ? 'judging' : 'team') : settled ? 'checking' : job.fix ? 'fixing' : writer?.lines ? 'writing' : 'thinking',
+      checking: 'checking', final: 'saving', pictures: 'drawing',
+    }[job.stage] || 'done';
+    return {
+      phase, provider: job.mode === 'team' ? 'team' : writer?.provider || job.provider, team, premium: job.level === 'premium',
+      lines: job.mode === 'team' ? 0 : writer?.lines || 0, message: job.message, images: job.images || {}, html: job.html || '',
+    };
+  }
+
+  /** Pictures from the AI Horde volunteers arrive as WebP, which the server can't cut out: the browser does it. */
+  async function polishPictures(html, projectId) {
+    const { code, assets } = splitAssets(html);
+    let changed = false;
+    for (const [id, a] of Object.entries(assets)) {
+      if (a.kind !== 'sprite' || !/\.webp(\?|$)/i.test(a.url)) continue;
+      try {
+        const blob = await (await fetch(a.url)).blob();
+        const b64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = reject; r.readAsDataURL(blob); });
+        const png = await cutOut({ mime: blob.type || 'image/webp', b64, provider: 'horde' });
+        assets[id] = { ...a, url: await store(png, 'png', projectId, id) };
+        changed = true;
+      } catch (err) { console.warn('picture', id, err); }
+    }
+    return changed ? withAssets(code, assets) : null;
+  }
+
+  return { build, startJob, jobAction, readJob, runningJobs, watchJob, progressOf, polishPictures };
 }
 
 // ---------- testing a game for errors ----------

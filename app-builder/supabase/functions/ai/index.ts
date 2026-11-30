@@ -3,11 +3,14 @@
 //                    Claude if ANTHROPIC_API_KEY is set, else open-source models on Cloudflare Workers AI (free daily
 //                    allowance) if CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN are set, else Gemini (free tier), else Pollinations (free).
 //   action "image" – draws one picture for the game (Cloudflare FLUX → Gemini → Pollinations).
+//   action "job-start" – the same, but the whole build runs on the server by itself (see jobs.ts): the app
+//                    can be closed meanwhile, and the finished game is saved into the user's project.
 // Keys live in the function's secrets (never in the browser), all optional:
 //   ANTHROPIC_API_KEY, GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, POLLINATIONS_TOKEN
 // Optional limits per user per day: AI_DAILY_BUILDS (default 10), AI_DAILY_IMAGES (default 40).
 import Anthropic from "npm:@anthropic-ai/sdk@1.6.0";
 import { createClient } from "npm:@supabase/supabase-js@2.119.0";
+import { createJobs, imagePrompt } from "./jobs.ts";
 
 const CLAUDE_MODEL = "claude-opus-5-5";
 const DAILY_BUILDS = Number(Deno.env.get("AI_DAILY_BUILDS") ?? 10);
@@ -52,9 +55,38 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json(405, { error: "POST only" });
 
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json(400, { error: "bad_json" });
+  }
+
   // Owner-only tools, protected by the ADMIN_KEY secret (never in the app).
   const adminKey = Deno.env.get("ADMIN_KEY");
-  if (adminKey && req.headers.get("x-admin-key") === adminKey) return admin(await req.json().catch(() => ({})));
+  if (adminKey && req.headers.get("x-admin-key") === adminKey) return admin(body);
+
+  // Builds running on the server: the steps it sends itself (with the JOB_SECRET)...
+  const sentKey = req.headers.get("x-job-key");
+  if (sentKey) {
+    const jobKey = Deno.env.get("JOB_SECRET");
+    if (!jobKey || !sameText(sentKey, jobKey)) return json(403, { error: "forbidden" });
+    try {
+      return await jobs().internal(body);
+    } catch (err) {
+      console.error("job step:", err);
+      return json(500, { error: (err as Error).message });
+    }
+  }
+  // ...and the watchdog (pg_cron, without a login): it only wakes builds that went quiet, so anyone may ring it.
+  if (body.action === "job-watch") {
+    try {
+      return await jobs().watch();
+    } catch (err) {
+      console.error("watch:", err);
+      return json(500, { error: (err as Error).message });
+    }
+  }
 
   // Who is asking: the user's own session token, checked with Supabase Auth.
   const authHeader = req.headers.get("Authorization") ?? "";
@@ -64,13 +96,6 @@ Deno.serve(async (req) => {
   const { data: userData } = await supabase.auth.getUser(authHeader.replace(/^Bearer\s+/i, ""));
   if (!userData?.user) return json(401, { error: "login", message: "צריך להתחבר כדי להשתמש ב-AI" });
 
-  let body: Record<string, unknown>;
-  try {
-    body = await req.json();
-  } catch {
-    return json(400, { error: "bad_json" });
-  }
-
   // Daily allowance, counted in the database (see supabase/ai.sql).
   const take = async (kind: string, limit: number) => {
     const { data, error } = await supabase.rpc("take_quota", { p_kind: kind, p_limit: limit });
@@ -79,6 +104,9 @@ Deno.serve(async (req) => {
   };
 
   try {
+    if (body.action === "job-start") return await jobs().start(userData.user.id, body, take, { builds: DAILY_BUILDS, ultra: DAILY_ULTRA });
+    if (body.action === "job-poke") return await jobs().poke(userData.user.id, String(body.job ?? ""));
+    if (body.action === "job-cancel") return await jobs().cancel(userData.user.id, String(body.job ?? ""));
     if (body.action === "image") {
       const used = await take("image", DAILY_IMAGES);
       if (used == null) return json(429, { error: "quota", message: `הגעת למכסת הציורים להיום (${DAILY_IMAGES}). נסה שוב מחר 🎨` });
@@ -422,15 +450,17 @@ const PLANNERS: { name: string; url: () => string; key: () => string | undefined
   { name: "pollinations", url: () => "https://text.pollinations.ai/openai", key: () => Deno.env.get("POLLINATIONS_TOKEN") ?? "", model: "openai", extra: { private: true } },
 ];
 
-async function makePlan(prompt: string) {
+async function makePlan(prompt: string, deadline = Date.now() + 180_000) {
   const errors: string[] = [];
   for (const p of PLANNERS) {
     const key = p.key();
     if (key === undefined || resting(`plan:${p.name}`)) continue;
+    const left = deadline - Date.now();
+    if (left < 15_000) break;
     let text = "";
     try {
       await openAIStream(p.url(), { ...(key ? { Authorization: `Bearer ${key}` } : {}), "Content-Type": "application/json" },
-        { model: p.model, ...p.extra }, `Plan this: ${prompt.slice(0, 4000)}`, (x) => { text += x; }, AbortSignal.timeout(60_000), PLAN_SYSTEM);
+        { model: p.model, ...p.extra }, `Plan this: ${prompt.slice(0, 4000)}`, (x) => { text += x; }, AbortSignal.timeout(Math.min(60_000, left)), PLAN_SYSTEM);
       const plan = (text.match(/<plan>([\s\S]*?)(<\/plan>|$)/) || [])[1]?.trim();
       if (!plan) throw new Error("no plan in the answer");
       let assets: { style?: string; images?: unknown[] } = { style: "", images: [] };
@@ -721,26 +751,29 @@ async function openAIStream(url: string, headers: Record<string, string>, extra:
 }
 
 // ---------- image: Cloudflare FLUX → Gemini → Pollinations ----------
-async function drawImage(r: ImageReq) {
+async function drawImage(r: ImageReq, deadline = Date.now() + 300_000) {
   const desc = String(r.description ?? "").slice(0, 800);
-  const style = String(r.style ?? "bright, friendly cartoon game art").slice(0, 300);
+  const style = String(r.style ?? "").slice(0, 300);
   if (!desc) throw new Error("no description");
-  const prompt = r.kind === "background"
-    ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
-    : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
+  const prompt = imagePrompt(desc, r.kind, style);
   const errors: string[] = [];
   const services = [viaCloudflare, viaTogether, viaGemini, viaPollinations];
   const awake = services.filter((f) => !resting("img:" + f.name));
   for (const provider of awake.length ? awake : services) {
     // a passing glitch gets one more try; only running out of allowance (or wanting payment) sends a service to rest
     for (let attempt = 0; attempt < 2; attempt++) {
+      const left = deadline - Date.now();
+      if (left < 10_000) { errors.push("out of time"); break; }
       try {
-        const img = await provider(prompt, r.kind);
+        const img = await provider(prompt, r.kind, Math.min(provider === viaPollinations ? 90_000 : 60_000, left));
         if (img) return img;
         break; // no key for this service
       } catch (err) {
         const why = (err as Error).message.slice(0, 160);
-        const outOfAllowance = /\b(402|429)\b|daily|quota|neurons|subscription|billing|credits|purchase/i.test(why);
+        // (Pollinations' 429 only means "one picture at a time": it is not out of anything)
+        const outOfAllowance = provider === viaPollinations
+          ? /\b402\b|quota|credits|purchase/i.test(why)
+          : /\b(402|429)\b|daily|quota|neurons|subscription|billing|credits|purchase/i.test(why);
         if (outOfAllowance) { restAfter("img:" + provider.name, why); errors.push(`${provider.name}: ${why}`); break; }
         if (attempt === 1) errors.push(`${provider.name}: ${why}`);
         else await new Promise((res) => setTimeout(res, 1500));
@@ -758,7 +791,7 @@ const b64 = (buf: ArrayBuffer) => {
   return btoa(s);
 };
 
-async function viaGemini(prompt: string, _kind?: string): Promise<Img | null> {
+async function viaGemini(prompt: string, _kind?: string, ms = 60_000): Promise<Img | null> {
   const key = Deno.env.get("GEMINI_API_KEY");
   if (!key) return null;
   const names = (await geminiModels())
@@ -771,7 +804,7 @@ async function viaGemini(prompt: string, _kind?: string): Promise<Img | null> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ["IMAGE"] } }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(ms),
     });
     if (!res.ok) { last = `${model} HTTP ${res.status}`; continue; }
     const out = (await res.json()) as { candidates?: { content?: { parts?: { inlineData?: { data?: string; mimeType?: string } }[] } }[] };
@@ -782,7 +815,7 @@ async function viaGemini(prompt: string, _kind?: string): Promise<Img | null> {
   throw new Error(last);
 }
 
-async function viaCloudflare(prompt: string, _kind?: string): Promise<Img | null> {
+async function viaCloudflare(prompt: string, _kind?: string, ms = 60_000): Promise<Img | null> {
   const account = Deno.env.get("CLOUDFLARE_ACCOUNT_ID");
   const token = Deno.env.get("CLOUDFLARE_API_TOKEN");
   if (!account || !token) return null;
@@ -790,7 +823,7 @@ async function viaCloudflare(prompt: string, _kind?: string): Promise<Img | null
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ prompt, steps: 6 }),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(ms),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const out = (await res.json()) as { result?: { image?: string } };
@@ -798,7 +831,7 @@ async function viaCloudflare(prompt: string, _kind?: string): Promise<Img | null
 }
 
 // Together AI: FLUX schnell (has had a free endpoint); key from api.together.ai
-async function viaTogether(prompt: string, kind?: string): Promise<Img | null> {
+async function viaTogether(prompt: string, kind?: string, ms = 60_000): Promise<Img | null> {
   const key = Deno.env.get("TOGETHER_API_KEY");
   if (!key) return null;
   const [width, height] = kind === "background" ? [1024, 576] : [768, 768];
@@ -808,7 +841,7 @@ async function viaTogether(prompt: string, kind?: string): Promise<Img | null> {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model: model.trim(), prompt, width, height, steps: 4, n: 1, response_format: "b64_json" }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(ms),
     });
     if (!res.ok) { last = `${model} HTTP ${res.status}`; continue; }
     const out = (await res.json()) as { data?: { b64_json?: string }[] };
@@ -818,21 +851,48 @@ async function viaTogether(prompt: string, kind?: string): Promise<Img | null> {
   throw new Error(last);
 }
 
-async function viaPollinations(prompt: string, kind?: string): Promise<Img | null> {
+async function viaPollinations(prompt: string, kind?: string, ms = 90_000): Promise<Img | null> {
   const [w, h] = kind === "background" ? [1024, 576] : [768, 768];
   const seed = Math.floor(Math.random() * 1_000_000);
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&nologo=true&safe=true&private=true&model=flux&seed=${seed}`;
   const headers: Record<string, string> = {};
   const token = Deno.env.get("POLLINATIONS_TOKEN");
   if (token) headers.Authorization = `Bearer ${token}`;
-  let res = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
-  // without an account Pollinations allows few pictures at once: wait a moment and try once more
-  if ([402, 429, 502, 503].includes(res.status)) {
-    await new Promise((r) => setTimeout(r, 3000));
-    res = await fetch(url, { headers, signal: AbortSignal.timeout(90_000) });
+  const until = Date.now() + ms;
+  let res = await fetch(url, { headers, signal: AbortSignal.timeout(ms) });
+  // without an account Pollinations draws one picture at a time, slowly: wait and ask again
+  for (const wait of [4000, 10_000, 16_000]) {
+    if (![402, 429, 502, 503].includes(res.status) || until - Date.now() < wait + 15_000) break;
+    await res.body?.cancel();
+    await new Promise((r) => setTimeout(r, wait));
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(until - Date.now()) });
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const type = res.headers.get("content-type") ?? "";
   if (!type.startsWith("image/")) throw new Error("answered without a picture");
   return { mime: type, b64: b64(await res.arrayBuffer()), provider: "pollinations" };
+}
+
+/** Compares two secrets without leaking how much of them matched. */
+function sameText(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+// ---------- builds that run on the server by themselves (jobs.ts) ----------
+let jobsApi: ReturnType<typeof createJobs> | null = null;
+function jobs() {
+  return (jobsApi ??= createJobs({
+    userMessage,
+    chains: { normal: CODE_PROVIDERS, ultra: ULTRA_PROVIDERS, premium: PREMIUM_PROVIDERS },
+    team: TEAM,
+    makePlan,
+    drawImage,
+    resting,
+    restAfter,
+    serviceKey,
+    json,
+  }));
 }
