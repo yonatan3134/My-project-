@@ -66,8 +66,8 @@ export const PAGE = `<!doctype html>
   <section class="card">
     <h2>📹 ספריית סרטונים</h2>
     <p class="hint">סרטונים שמותר לך לפרסם: שלך, או של יוצרים שנתנו לך רשות. כל סרטון יוצא פעם אחת בכל ערוץ, תמיד עם הקרדיט. כמה פעמים הבוט משלב סרטון קובעים בניהול של כל ערוץ.</p>
-    <label>קובץ וידאו</label><input id="vFile" type="file" accept="video/*">
-    <div class="grid2"><div><label>קרדיט (חובה), למשל: עומר לוי @omerlevi</label><input id="vCredit"></div><div><label>לאיזה ערוץ</label><select id="vTarget"></select></div></div>
+    <label>קובצי וידאו (אפשר לבחור עד 20 בבת אחת)</label><input id="vFile" type="file" accept="video/*" multiple>
+    <div class="grid2"><div><label>קרדיט (חובה, לכל הסרטונים שנבחרו)</label><input id="vCredit"></div><div><label>לאיזה ערוץ</label><select id="vTarget"></select></div></div>
     <label>כיתוב (לא חובה)</label><input id="vCaption" placeholder="ריק = כיתוב קצר אוטומטי">
     <label><input type="checkbox" id="vOk" style="width:auto"> יש לי רשות לפרסם את הסרטון הזה</label>
     <div class="row" style="margin-top:8px"><button id="vUpload">⬆️ להעלות</button><span class="hint" id="vMsg"></span></div>
@@ -494,19 +494,27 @@ async function loadQueue() {
 $("qCh").onchange = loadQueue;
 ["vCredit", "vCaption"].forEach((id) => $(id).addEventListener("input", () => editing = true));
 $("vUpload").onclick = async () => {
-  const f = $("vFile").files[0];
-  if (!f) { toast("בחר קובץ וידאו"); return; }
+  const files = [...$("vFile").files];
+  if (!files.length) { toast("בחר קובץ וידאו"); return; }
+  if (files.length > 20) { toast("עד 20 סרטונים בכל פעם"); return; }
   if (!$("vCredit").value.trim()) { toast("צריך קרדיט"); return; }
   if (!$("vOk").checked) { toast("צריך לאשר שיש לך רשות לפרסם"); return; }
-  const q = new URLSearchParams({ name: f.name, credit: $("vCredit").value.trim(), caption: $("vCaption").value.trim(), target: $("vTarget").value });
-  $("vUpload").disabled = true; $("vMsg").textContent = "מעלה... (" + Math.round(f.size / 1048576) + "MB)";
-  try {
-    const r = await fetch("/api/video-upload?" + q, { method:"POST", headers:{ "X-Panel":"1", "Content-Type":"application/octet-stream" }, body: f });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || "שגיאה");
-    $("vMsg").textContent = "✅ הועלה. הבוט מכין אותו לוואטסאפ (כמה דקות במחשב חלש)";
-    $("vFile").value = ""; $("vCaption").value = ""; $("vOk").checked = false; editing = false; load();
-  } catch (e) { $("vMsg").textContent = "❌ " + e.message; }
+  $("vUpload").disabled = true;
+  let ok = 0;
+  const failed = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    $("vMsg").textContent = "מעלה " + (i + 1) + " מתוך " + files.length + ": " + f.name + " (" + Math.round(f.size / 1048576) + "MB)";
+    const q = new URLSearchParams({ name: f.name, credit: $("vCredit").value.trim(), caption: $("vCaption").value.trim(), target: $("vTarget").value });
+    try {
+      const r = await fetch("/api/video-upload?" + q, { method:"POST", headers:{ "X-Panel":"1", "Content-Type":"application/octet-stream" }, body: f });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "שגיאה");
+      ok++;
+    } catch (e) { failed.push(f.name + ": " + e.message); }
+  }
+  $("vMsg").textContent = "✅ הועלו " + ok + " מתוך " + files.length + ". הבוט מכין אותם לוואטסאפ אחד אחרי השני." + (failed.length ? " ❌ " + failed.join(" · ") : "");
+  $("vFile").value = ""; $("vCaption").value = ""; $("vOk").checked = false; editing = false; load();
   $("vUpload").disabled = false;
 };
 $("msBox").onchange = async () => { try { await post("/api/milestones", { on: $("msBox").checked }); } catch (e) { toast(e.message); } };
