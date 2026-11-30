@@ -75,9 +75,16 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<{ code: nu
 }
 
 export class VideoLibrary {
+  /** conversions run one at a time, so ten uploads at once do not choke a weak computer */
+  private chain: Promise<void> = Promise.resolve();
+
   constructor(private store: Store) {
     store.db.exec(SCHEMA);
     fs.mkdirSync(VIDEO_DIR, { recursive: true });
+    // a conversion cut off by a restart cannot be resumed: its upload is gone
+    store.db
+      .prepare("UPDATE videos SET status = 'error', error = ? WHERE status = 'processing'")
+      .run("הבוט הופעל מחדש באמצע ההכנה. צריך להעלות את הסרטון שוב.");
   }
 
   file(id: string): string {
@@ -104,7 +111,7 @@ export class VideoLibrary {
     this.store.db
       .prepare("INSERT INTO videos (id, name, credit, caption, target, status, created_at) VALUES (?, ?, ?, ?, ?, 'processing', ?)")
       .run(id, meta.name.slice(0, 120), meta.credit.slice(0, 120), meta.caption.slice(0, 1000), meta.target, now);
-    void this.process(id, uploaded);
+    this.chain = this.chain.then(() => this.process(id, uploaded));
     return id;
   }
 
