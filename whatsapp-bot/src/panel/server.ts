@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { logger } from "../logger.js";
-import { DATA_DIR } from "../paths.js";
+import { DATA_DIR, TMP_DIR } from "../paths.js";
 import { PAGE } from "./page.js";
 import { KNOWLEDGE_DIR } from "../content/knowledge.js";
 
@@ -42,6 +42,10 @@ export interface PanelApi {
   flush(id: string): string | null;
   broadcast(text: string): string | null;
   setShabbat(id: string, on: boolean): string | null;
+  uploadVideo(file: string, meta: { name: string; credit: string; caption: string; target: string }): { id: string } | string;
+  deleteVideo(id: string): string | null;
+  sendVideo(id: string): string | null;
+  setVideoEvery(id: string, every: number): string | null;
   learn(id: string): Promise<{ error?: string; learned?: string[]; posts?: unknown }>;
   capture(): unknown;
   setMilestones(on: boolean): void;
@@ -54,6 +58,7 @@ export interface PanelApi {
 }
 
 const MAX_BODY = 512 * 1024;
+const MAX_VIDEO_UPLOAD = 300 * 1024 * 1024;
 
 function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -140,6 +145,35 @@ export function startPanel(api: PanelApi, port: number): http.Server {
       if (req.method === "POST" && url.pathname.startsWith("/api/")) {
         // a custom header cannot be added by another website, so this blocks cross-site requests
         if (req.headers["x-panel"] !== "1") return send(res, 403, { error: "forbidden" });
+        if (url.pathname === "/api/video-upload") {
+          // the file itself is the body; details come in the address
+          const tmp = path.join(TMP_DIR, `upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+          fs.mkdirSync(TMP_DIR, { recursive: true });
+          let size = 0;
+          let tooBig = false;
+          const out = fs.createWriteStream(tmp);
+          await new Promise<void>((resolve, reject) => {
+            req.on("data", (c: Buffer) => {
+              size += c.length;
+              if (size > MAX_VIDEO_UPLOAD) {
+                tooBig = true;
+                req.unpipe(out);
+                req.resume();
+              }
+            });
+            req.pipe(out);
+            req.on("end", () => out.end(resolve));
+            req.on("error", reject);
+          });
+          if (tooBig || size === 0) {
+            fs.rmSync(tmp, { force: true });
+            return send(res, 400, { error: tooBig ? "הקובץ גדול מדי (עד 300MB)" : "הקובץ ריק" });
+          }
+          const q = url.searchParams;
+          const r = api.uploadVideo(tmp, { name: q.get("name") ?? "video", credit: q.get("credit") ?? "", caption: q.get("caption") ?? "", target: q.get("target") ?? "all" });
+          if (typeof r === "string") fs.rmSync(tmp, { force: true });
+          return send(res, typeof r === "string" ? 400 : 200, typeof r === "string" ? { error: r } : r);
+        }
         let body: Record<string, unknown>;
         try {
           body = await readBody(req);
@@ -172,6 +206,15 @@ export function startPanel(api: PanelApi, port: number): http.Server {
             const r = await api.learn(String(body.id ?? ""));
             return send(res, r.error ? 400 : 200, r);
           }
+          case "/api/video-delete":
+            error = api.deleteVideo(String(body.id ?? ""));
+            break;
+          case "/api/video-send":
+            error = api.sendVideo(String(body.id ?? ""));
+            break;
+          case "/api/video-every":
+            error = api.setVideoEvery(String(body.id ?? ""), Number(body.every));
+            break;
           case "/api/shabbat":
             error = api.setShabbat(String(body.id ?? ""), body.on === true);
             break;

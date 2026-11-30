@@ -1,6 +1,7 @@
 import type { AppConfig, ChannelConfig, Settings } from "./config.js";
 import type { PostPayload, QueueRow, Store } from "./db.js";
 import type { CardImage } from "./media/cards.js";
+import type { VideoLibrary } from "./media/library.js";
 import type { VideoClip } from "./media/video.js";
 import { DAY, HOUR, MINUTE, dayKey, hash32, hourOfDay } from "./time.js";
 import { canPost } from "./wa/channels.js";
@@ -28,6 +29,8 @@ export interface MediaMaker {
 }
 
 export interface SchedulerDeps {
+  /** videos the owner uploaded on the website (optional) */
+  library?: VideoLibrary;
   store: Store;
   config: AppConfig;
   sender: Sender;
@@ -350,7 +353,7 @@ export class Scheduler {
         if (store.sentOnDay(channel.id, dayKey(now, this.s.timezone)) >= cap) continue;
         if (now - state.last_post_ts < minSpacingMs(cap)) continue;
       }
-      const row = this.specialDue(channel, now) ?? store.nextReady(channel.id, now);
+      const row = this.specialDue(channel, now) ?? this.videoDue(channel, now) ?? store.nextReady(channel.id, now);
       if (!row) {
         if (channel.mode === "creative") store.event(now, "warn", "queue_empty", "no post was ready for this slot", channel.id);
         continue;
@@ -429,10 +432,13 @@ export class Scheduler {
         store.updateChannel(channel.id, { last_post_ts: now });
         const key = `special_count:${channel.id}`;
         store.set(key, row.special ? "0" : String((store.getNumber(key) ?? 0) + 1));
+        const vkey = `video_count:${channel.id}`;
+        store.set(vkey, row.payload.videoId ? "0" : String((store.getNumber(vkey) ?? 0) + 1));
       }
       if (res.sentAs === "poll") this.noteCapability("poll", true, now);
       if (res.sentAs === "quiz" || res.sentAs === "question") this.noteCapability(res.sentAs, true, now);
       if (res.sentAs === "image" || res.sentAs === "video") this.noteCapability("media", true, now);
+      if (row.payload.videoId && res.sentAs === "video") this.d.library?.markPosted(row.payload.videoId, channel.id, now);
       // a riddle's answer follows it, also when the riddle was sent with "send now"
       if (row.payload.followup) {
         const [lo, hi] = this.s.followupDelayMinutes;
@@ -500,6 +506,41 @@ export class Scheduler {
       return store.queueRow(id);
     }
     return store.nextReady(channel.id, now, true);
+  }
+
+  /** Every N regular posts (the owner sets N per channel; 4 when not set, 0 = never) a library video goes out. */
+  private videoDue(channel: ChannelConfig, now: number): QueueRow | null {
+    const lib = this.d.library;
+    if (!lib) return null;
+    const { store } = this.d;
+    const every = store.getNumber(`video_every:${channel.id}`) ?? 4;
+    if (every <= 0) return null;
+    if ((store.getNumber(`video_count:${channel.id}`) ?? every) < every - 1) return null;
+    const v = lib.nextFor(channel.id);
+    if (!v) return null;
+    // a try that failed earlier is still waiting: use it instead of queuing the video again
+    const waiting = store.db
+      .prepare("SELECT id FROM queue WHERE channel_id = ? AND status = 'ready' AND payload LIKE ? LIMIT 1")
+      .get(channel.id, `%"videoId":"${v.id}"%`) as { id: number } | undefined;
+    if (waiting) return store.queueRow(waiting.id);
+    const id = store.enqueue({ channelId: channel.id, payload: { kind: "video", text: lib.caption(v), videoId: v.id }, now });
+    return store.queueRow(id);
+  }
+
+  /** "Send now" for a library video: to its channel, or to every channel when it is meant for all. */
+  sendVideoNow(videoId: string, now: number): number {
+    const lib = this.d.library;
+    const v = lib?.get(videoId);
+    if (!lib || !v || v.status !== "ready") return 0;
+    let n = 0;
+    for (const c of this.d.config.channels) {
+      if (!c.enabled || c.mode === "off" || (v.target !== "all" && v.target !== c.id)) continue;
+      const st = this.d.store.channel(c.id);
+      if (!st.jid || !canPost(st.role) || st.paused) continue;
+      this.d.store.enqueue({ channelId: c.id, payload: { kind: "video", text: lib.caption(v), videoId: v.id }, notBefore: now, isFollowup: true, manual: true, now });
+      n++;
+    }
+    return n;
   }
 
   /**

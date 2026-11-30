@@ -15,6 +15,8 @@ export interface PostPayload {
   correctOption?: string;
   /** send a text post as a channel "question" that followers answer privately */
   asQuestion?: boolean;
+  /** a video from the owner's library (uploaded on the website) */
+  videoId?: string;
   /** short text drawn on the picture */
   cardText?: string;
   /** English keywords for an optional stock background */
