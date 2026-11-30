@@ -56,7 +56,7 @@ main { display: grid; grid-template-columns: 300px minmax(0, 1fr) minmax(320px, 
 .ai-img img { max-width: 100%; max-height: 100%; }
 .ai-img.drawing { animation: ai-pulse 1s ease-in-out infinite alternate; }
 @keyframes ai-pulse { from { opacity: .5; } to { opacity: 1; } }
-.ai-engine { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); }
+.ai-engine { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); }
 .ai-engine .premium { font-weight: 700; color: #b7791f; }
 .ai-engine .premium.on { background: linear-gradient(135deg, #ffd93d, #ff9f1c); color: #3b2500; border-color: transparent; }
 dialog h4 { margin: 14px 0 6px; }
@@ -81,6 +81,7 @@ dialog .switch { display: flex; gap: 8px; align-items: center; font-weight: 700;
 #deviceDialog .bar { height: 10px; border-radius: 99px; background: var(--soft); overflow: hidden; margin: 6px 0; }
 #deviceDialog .bar div { height: 100%; width: 0; background: linear-gradient(90deg, var(--pri), var(--pri2)); transition: width .3s; }
 #deviceDialog .who { direction: rtl; text-align: right; font-weight: 400; }
+.ai-offer { align-self: flex-end; border: none; border-radius: 999px; padding: 8px 16px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--pri), var(--pri2)); box-shadow: var(--shadow); }
 .msg.err { align-self: stretch; background: #ffe5e6; color: #8a1c20; }
 .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 5px 11px; font-size: .88rem; }
 .chip:hover { border-color: var(--pri); }
@@ -159,11 +160,16 @@ nav.mobile { display: none; }
     <section class="panel assistant">
       <div class="panel-head">
         <div class="tabs" id="aiTabs">
-          <button data-ai="off" class="on" title="עוזר שבונה מבלוקים, בלי אינטרנט">🧩 עוזר בלוקים</button>
-          <button data-ai="on" id="aiTab" hidden title="AI שכותב קוד ומצייר גרפיקה">✨ AI</button>
+          <button data-ai="on" id="aiTab" class="on" title="AI שבונה כל משחק או אפליקציה שתתאר, עם ציורים">✨ AI</button>
+          <button data-ai="off" title="תבניות מוכנות שנבנות מבלוקים, בלי אינטרנט">🧩 תבניות מוכנות</button>
         </div>
       </div>
       <div class="ai-engine" id="aiEngine" hidden>
+        <select id="aiLevel" aria-label="רמת ה-AI" title="רגיל: מהיר וללא הגבלה · אולטרה: ה-AI החינמי הכי חזק, 5 ביום · משודרג: בתשלום עם קרדיטים">
+          <option value="normal">⚡ רגיל</option>
+          <option value="ultra">🚀 אולטרה</option>
+          <option value="premium">⭐ משודרג</option>
+        </select>
         <select id="aiWhere" aria-label="איפה ה-AI רץ">
           <option value="auto">🔀 אוטומטי</option>
           <option value="cloud">☁️ בענן</option>

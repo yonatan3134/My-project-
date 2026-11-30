@@ -56,7 +56,7 @@ const cloud = createCloud({
   },
 });
 const ai = createAI(cloud);
-let aiMode = !!ai && store.get('appBuilder.aiMode', false);
+let aiMode = !!ai && store.get('appBuilder.aiMode2', true);
 let aiAbort = null;
 const userKey = (base) => (cloud?.user ? base + '.' + cloud.user.id : base);
 const normalize = (p) => ({ mode: p.blocks ? 'blocks' : 'code', messages: [], updated: 0, ...p });
@@ -203,11 +203,11 @@ function renderChat() {
   w.className = 'msg bot welcome';
   w.innerHTML = aiMode
     ? '<b>✨ מצב AI</b>תאר כל משחק, אפליקציה או אתר שבא לך. ה-AI כותב את הקוד ומצייר את הגרפיקה, ואחר כך אפשר לבקש ממנו שינויים. כדי להתחיל משהו חדש לוחצים ➕ חדש.'
-    : '<b>היי! 👋 אני העוזר שלך</b>כתוב לי מה לבנות ואני אבנה את זה מבלוקים. אחר כך אפשר לגרור בלוקים ולשנות הכל, או לבקש ממני שינויים.';
+    : '<b>🧩 תבניות מוכנות</b>כאן אני בונה מבלוקים, בלי אינטרנט, מתוך תבניות מוכנות של משחקים ואתרים. אחר כך אפשר לגרור בלוקים ולשנות הכל. כדי לבנות כל דבר שתדמיינו, עם ציורים, עברו ל-✨ AI.';
   const chips = document.createElement('div');
   chips.className = 'chips';
   const ideas = aiMode
-    ? ['משחק פלטפורמה עם נינג\'ה שקופץ בין עננים', 'משחק מרוץ מכוניות מלמעלה', 'משחק כדורגל נגד המחשב', 'משחק דרקון שיורק אש על טירות', 'אתר לחנות צעצועים', 'אפליקציה לתכנון שיעורי בית']
+    ? ['🏎️ מרוץ מכוניות בתלת מימד', 'משחק פלטפורמה עם נינג\'ה שקופץ בין עננים', 'משחק מרוץ מכוניות מלמעלה', 'משחק כדורגל נגד המחשב', 'משחק דרקון שיורק אש על טירות', 'אתר לחנות צעצועים', 'אפליקציה לתכנון שיעורי בית']
     : ['משחק שתופסים פירות שנופלים', 'משחק ריצה עם דינוזאור', 'משחק יריות בחלל', 'משחק ציפור שעפה', 'משחק לאסוף מטבעות ולברוח', 'משחק להתחמק מאסטרואידים', 'חידון על חיות', 'אתר למסעדת פיצה', 'משחק זיכרון', 'מה אתה יודע?'];
   for (const idea of ideas) {
     const b = document.createElement('button');
@@ -247,6 +247,7 @@ function send(textArg) {
     save();
     loadProject(target);
     if (!result.code) { ws.cleanUp(); showStart(); }
+    offerAI(text);
     return;
   }
 
@@ -261,7 +262,20 @@ function send(textArg) {
   }
   current.messages.push({ role: 'bot', text: result.reply });
   addBubble('bot', result.reply);
+  if (/לא הבנתי/.test(result.reply)) offerAI(text);
   save();
+}
+
+/** The template assistant only knows a few ready-made games; this sends the same request to the real AI. */
+function offerAI(text) {
+  if (!ai) return;
+  const b = document.createElement('button');
+  b.className = 'ai-offer';
+  b.textContent = '✨ תבנה בדיוק את זה עם AI';
+  b.title = 'ה-AI כותב משחק חדש לפי מה שכתבת ומצייר אותו';
+  b.onclick = () => { b.remove(); setAiMode(true); aiSend(text); };
+  els.chat.append(b);
+  els.chat.scrollTop = els.chat.scrollHeight;
 }
 
 // ---------- AI: Claude writes the code, an image AI draws the pictures ----------
@@ -285,7 +299,8 @@ function progressBubble() {
 function showProgress(bubble, p) {
   const lines = p.html ? p.html.split('\n').length : 0;
   const who = {
-    claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'groq-premium': '⭐ משודרג', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
+    claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'cloudflare-top': '⭐ משודרג', 'groq-premium': '⭐ משודרג',
+    'groq-ultra': '🚀 אולטרה', 'cloudflare-ultra': '🚀 אולטרה', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
     openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר',
   }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
@@ -315,6 +330,7 @@ function setAiBusy(busy) {
 async function aiSend(text) {
   if (aiAbort) return;
   const premium = premiumOn && !!cloud?.user;
+  const ultra = aiLevel === 'ultra' && !!cloud?.user;
   if (premium && profile.credits === 0) {
     addBubble('bot', '⭐ נגמרו לך הקרדיטים ל-AI המשודרג. אפשר להפעיל קוד, או לכבות את ה-AI המשודרג ולהמשיך בחינם.');
     openCredits();
@@ -351,7 +367,7 @@ async function aiSend(text) {
   try {
     const res = await ai.build({
       prompt: text, code, assets, projectId: target.id, signal: aiAbort.signal,
-      where, deviceKey: device.key, deviceReady, premium,
+      where, deviceKey: device.key, deviceReady, premium, ultra,
       onProgress: (p) => {
         showProgress(bubble, p);
         if (current === target && p.html) els.code.value = p.html;
@@ -404,7 +420,8 @@ async function aiSend(text) {
     if (title && ['פרויקט AI', 'פרויקט חדש'].includes(target.name)) target.name = title.trim();
     const failed = Object.entries(res.images).filter(([, i]) => i.status === 'failed');
     let reply = res.message || 'מוכן! ✨';
-    if (res.note) reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
+    if (res.note && res.provider === 'device') reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
+    else if (res.note) reply += `\n${res.note}`;
     if (failed.length) reply += `\n⚠️ ${failed.length} ציורים לא הצליחו, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
     if (res.cut) reply += '\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש "תמשיך" או גרסה פשוטה יותר.';
     if (res.pending) {
@@ -526,7 +543,16 @@ $('aiWhere').onchange = () => {
 
 // ----- premium AI: credits live on the server; this only shows them -----
 const profile = { credits: null, admin: false };
-let premiumOn = store.get('appBuilder.premium', false);
+// AI level: "normal" (fast, unlimited), "ultra" (strongest free AI, a few a day), "premium" (paid credits)
+let aiLevel = store.get('appBuilder.aiLevel', store.get('appBuilder.premium', false) ? 'premium' : 'ultra');
+let premiumOn = aiLevel === 'premium';
+function setLevel(level) {
+  aiLevel = level;
+  premiumOn = level === 'premium';
+  store.set('appBuilder.aiLevel', level);
+  $('aiLevel').value = level;
+  renderPremium();
+}
 
 async function loadProfile() {
   if (!cloud?.user) { profile.credits = null; profile.admin = false; renderPremium(); return; }
@@ -538,7 +564,8 @@ async function loadProfile() {
 
 function renderPremium() {
   const b = $('premiumBtn');
-  b.textContent = profile.credits == null ? '⭐ משודרג' : `⭐ משודרג · ${profile.credits}`;
+  b.textContent = profile.credits == null ? '⭐ קרדיטים' : `⭐ ${profile.credits}`;
+  b.title = 'קרדיטים ל-AI המשודרג: לחצו כדי להפעיל קוד או לקנות';
   b.classList.toggle('on', premiumOn && !!cloud?.user);
   $('premiumOn').checked = premiumOn;
   $('creditsBalance').textContent = profile.credits == null
@@ -558,7 +585,14 @@ function openCredits() {
 
 $('premiumBtn').onclick = openCredits;
 $('creditsClose').onclick = () => $('creditsDialog').close();
-$('premiumOn').onchange = () => { premiumOn = $('premiumOn').checked; store.set('appBuilder.premium', premiumOn); renderPremium(); };
+$('premiumOn').onchange = () => setLevel($('premiumOn').checked ? 'premium' : 'ultra');
+$('aiLevel').value = aiLevel;
+$('aiLevel').onchange = () => {
+  const level = $('aiLevel').value;
+  if (level !== 'normal' && !cloud?.user) { $('aiLevel').value = aiLevel; openAuth('login'); return; }
+  setLevel(level);
+  if (level === 'premium' && !profile.credits) openCredits();
+};
 $('redeemForm').onsubmit = async (e) => {
   e.preventDefault();
   $('redeemErr').textContent = ''; $('redeemOk').textContent = '';
@@ -572,7 +606,7 @@ $('redeemForm').onsubmit = async (e) => {
     $('redeemOk').textContent = `✅ הקוד הופעל! יש לך עכשיו ${data} קרדיטים.`;
     profile.credits = data;
     $('redeemCode').value = '';
-    premiumOn = true; store.set('appBuilder.premium', true);
+    setLevel('premium');
   }
   loadProfile();
 };
@@ -609,7 +643,7 @@ $('giveForm').onsubmit = async (e) => {
 
 function setAiMode(on) {
   aiMode = !!ai && on;
-  store.set('appBuilder.aiMode', aiMode);
+  store.set('appBuilder.aiMode2', aiMode);
   $('aiEngine').hidden = !aiMode;
   if (aiMode && !device.support) refreshDevice();
   document.querySelectorAll('[data-ai]').forEach(b => b.classList.toggle('on', (b.dataset.ai === 'on') === aiMode));

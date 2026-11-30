@@ -12,6 +12,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.119.0";
 const CLAUDE_MODEL = "claude-opus-5-5";
 const DAILY_BUILDS = Number(Deno.env.get("AI_DAILY_BUILDS") ?? 10);
 const DAILY_IMAGES = Number(Deno.env.get("AI_DAILY_IMAGES") ?? 40);
+const DAILY_ULTRA = Number(Deno.env.get("AI_DAILY_ULTRA") ?? 5);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -38,6 +39,10 @@ The page:
 - Works and looks good on a phone and a computer. Games: a canvas that fills its space and scales, on-screen touch controls as well as the keyboard, a start screen, score, game over and play again. Make it feel alive: smooth movement, juicy feedback, sounds with the Web Audio API.
 - It runs inside a sandboxed iframe where localStorage, sessionStorage, cookies and IndexedDB throw; keep state in memory or wrap storage in try/catch.
 - Keep the code compact and readable, comfortably under 800 lines, and make sure it runs without errors.
+- 3D (when the user asks for 3D, תלת מימד, or the game clearly needs it): use Three.js exactly like this:
+    <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+    <script type="module"> import * as THREE from 'three'; ... </script>
+  One WebGLRenderer sized to the window (resize on 'resize', setPixelRatio(Math.min(devicePixelRatio, 2))), renderer.setAnimationLoop for the loop, a HemisphereLight plus a DirectionalLight, a PerspectiveCamera behind and above the player looking ahead (the player always visible in the lower middle of the screen), fog for depth, bright colorful materials (MeshStandardMaterial). Use the pictures as textures (new THREE.TextureLoader().load(ASSETS.id), colorSpace = THREE.SRGBColorSpace) on the ground, walls or sky, and characters as THREE.Sprite with the sprite pictures. Keep the HTML start screen, score and touch buttons on top of the canvas.
 When changing an existing project, keep everything the user did not ask to change and return the whole updated file.
 Exception: when the request asks for a patch, answer in the patch format it describes instead.`;
 
@@ -99,6 +104,13 @@ Deno.serve(async (req) => {
         premium: true,
         refund: async () => { await admin.rpc("refund_premium_job", { p_user: userId, p_job: newJob }); },
       });
+    }
+    if (body.action === "code" && body.ultra && !body.fix) {
+      // Ultra: the strongest free AI, a few builds a day (continuing one doesn't count)
+      const partial = typeof body.partial === "string" ? body.partial : "";
+      const used = partial ? await take("continue", DAILY_BUILDS * 3) : await take("ultra", DAILY_ULTRA);
+      if (used == null) return json(429, { error: "ultra_quota", message: `נגמרו בניות האולטרה להיום (${DAILY_ULTRA}). ממשיכים עם ה-AI הרגיל, ומחר יש עוד 🚀` });
+      return streamCode(req, body, ULTRA_PROVIDERS);
     }
     if (body.action === "code") {
       const partial = typeof body.partial === "string" ? body.partial : "";
@@ -188,6 +200,35 @@ async function admin(body: Record<string, unknown>): Promise<Response> {
     }
     return json(200, out);
   }
+  if (body.action === "list-models") {
+    const out: Record<string, unknown> = {};
+    for (const c of Object.values(COMPAT)) {
+      if (!Deno.env.get(c.key)) continue;
+      try {
+        const res = await fetch(c.listUrl ?? `${c.base}/models`, { headers: { Authorization: `Bearer ${Deno.env.get(c.key)}` } });
+        const j = await res.json() as { data?: { id: string; context_window?: number; owned_by?: string; active?: boolean }[] };
+        out[c.name] = (j.data ?? []).map((m) => `${m.id}${m.context_window ? " ctx" + m.context_window : ""}${m.active === false ? " (inactive)" : ""}`);
+      } catch (err) { out[c.name] = (err as Error).message; }
+    }
+    try { out.pollinations = await (await fetch("https://text.pollinations.ai/models")).json(); } catch (err) { out.pollinations = (err as Error).message; }
+    return json(200, out);
+  }
+  if (body.action === "gen") {
+    // one answer from one model, for comparing models
+    const c = COMPAT[String(body.provider)];
+    const t = Date.now();
+    let text = "";
+    try {
+      const url = c ? `${c.base}/chat/completions` : `https://api.cloudflare.com/client/v4/accounts/${Deno.env.get("CLOUDFLARE_ACCOUNT_ID")}/ai/v1/chat/completions`;
+      const key = c ? Deno.env.get(c.key) : Deno.env.get("CLOUDFLARE_API_TOKEN");
+      const stop = await openAIStream(url, { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        { model: body.model, max_tokens: Number(body.max_tokens ?? 16000), ...(body.effort ? { reasoning_effort: body.effort } : {}) },
+        userMessage({ prompt: body.prompt }), (x) => { text += x; }, AbortSignal.timeout(140_000));
+      return json(200, { ok: true, ms: Date.now() - t, stop, text });
+    } catch (err) {
+      return json(200, { ok: false, ms: Date.now() - t, error: (err as Error).message.slice(0, 300), text });
+    }
+  }
   return json(400, { error: "unknown admin action" });
 }
 
@@ -232,6 +273,13 @@ const restingUntil = new Map<string, number>();
 const resting = (name: string) => (restingUntil.get(name) ?? 0) > Date.now();
 function restAfter(name: string, why: string) {
   const now = Date.now();
+  // "Please try again in 38.7s": rest exactly that long (per-minute limits reset quickly)
+  const wait = why.match(/try again in ([\d.]+)\s*(ms|s|m)\b/i);
+  if (wait) {
+    const n = parseFloat(wait[1]) * (wait[2] === "ms" ? 1 : wait[2] === "m" ? 60_000 : 1000);
+    restingUntil.set(name, now + Math.min(n + 1000, 15 * 60_000));
+    return;
+  }
   let ms = 30 * 60_000; // a wrong key or no access: try again in half an hour
   if (/daily free allocation|neurons|per day|daily/i.test(why)) {
     const midnight = new Date(); midnight.setUTCHours(24, 0, 0, 0);
@@ -295,12 +343,14 @@ function compatProvider(c: Compat, variant?: { name: string; prefer: RegExp[]; e
       const headers = { Authorization: `Bearer ${Deno.env.get(c.key)}`, "Content-Type": "application/json", ...(c.headers ?? {}) };
       let last = "";
       const models = variant ? await pickModelsFor(cfg, variant.name) : await pickModels(c);
-      for (const model of models) {
+      const awake = models.filter((m) => !resting(`${c.name}:${m}`));
+      for (const model of awake.length ? awake : models) {
         try {
           return await openAIStream(`${c.base}/chat/completions`, headers, { model, max_tokens: c.maxTokens, ...(variant?.extra?.(model) ?? {}) }, msg, emit, signal);
         } catch (err) {
           last = `${model}: ${(err as Error).message}`;
           if ((err as { wrote?: boolean }).wrote) throw err;
+          restAfter(`${c.name}:${model}`, last); // a busy model rests; the service's other models may still answer
           if (/\b(401|403)\b/.test(last)) break; // the key itself is the problem
         }
       }
@@ -324,15 +374,24 @@ const CODE_PROVIDERS: CodeProvider[] = [
 
 // Premium AI (paid with credits): Claude if there is a key, then the strongest models on Cloudflare.
 // GLM 5.3 and DeepSeek V4.1 need Cloudflare's Workers Paid plan; until then they refuse at once and Qwen 3.8 writes.
+// Ultra: the strongest free models. Qwen 3.8 on Groq writes the richest games (fast there); gpt-oss
+// thinking harder is the next choice. Free services allow little per minute, so Ultra has its own daily limit.
+const ULTRA_PROVIDERS: CodeProvider[] = [
+  compatProvider(COMPAT.groq, {
+    name: "groq-ultra",
+    prefer: [/qwen\/qwen3\.\d/i, /gpt-oss-120b/i],
+    extra: (model) => (/qwen/i.test(model) ? { reasoning_effort: "low", max_tokens: 16000 } : { reasoning_effort: "high" }),
+  }),
+  { name: "cloudflare-ultra", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_SLOW)(m, e, s) },
+  { name: "gemini", ready: () => !!Deno.env.get("GEMINI_API_KEY"), run: viaGeminiText },
+];
+
 const PREMIUM_PROVIDERS: CodeProvider[] = [
   { name: "claude", ready: () => !!Deno.env.get("ANTHROPIC_API_KEY"), run: viaClaude },
-  { name: "cloudflare-premium", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_MODELS)(m, e, s) },
-  // Kimi K2 on Groq: a strong coding model, and fast; gpt-oss there thinking harder as the next choice
-  compatProvider(COMPAT.groq, {
-    name: "groq-premium",
-    prefer: [/kimi-k2/i, /gpt-oss-120b/i, /qwen.*coder/i],
-    extra: (model) => (/gpt-oss/i.test(model) ? { reasoning_effort: "high" } : {}),
-  }),
+  // the strongest Cloudflare models (Workers Paid plan only; on the free plan they refuse at once)
+  { name: "cloudflare-top", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_MODELS)(m, e, s) },
+  // then the strongest free models (Ultra), without Ultra's daily limit
+  ...ULTRA_PROVIDERS,
 ];
 
 /** The service key: lets the server (and only the server) change credits. */
@@ -380,7 +439,7 @@ function streamCode(req: Request, body: Record<string, unknown>, providers: Code
             if (!req.signal.aborted) restAfter(p.name, why);
             // Part of the answer already went out: stop here, the browser asks to continue from it.
             if (wrote) { send({ t: "done", stop: "cut", provider: p.name }); return; }
-            errors.push(`${p.name}: ${why}`);
+            errors.push(`${p.name}: ${why.match(/HTTP \d+/)?.[0] ?? why.slice(0, 40)}`);
           }
         }
         // nothing was written: a paid build gets its credit back
@@ -536,7 +595,8 @@ const modelList = (v: string) => v.split(",").map((m) => m.trim()).filter(Boolea
 const CLOUDFLARE_CODE_MODELS = modelList(Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/openai/gpt-oss-120b,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/meta/llama-4-scout-17b-16e-instruct");
 // GLM 5.3 and DeepSeek V4.1 need Cloudflare's Workers Paid plan. On the free plan premium is gpt-oss thinking
 // harder (Qwen 3.8 is strong but writes slowly: a game took several server requests).
-const CLOUDFLARE_PREMIUM_MODELS = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_MODELS") ?? "@cf/zai-org/glm-5.3:low,@cf/deepseek-ai/deepseek-v4.1-flash-1017:high,@cf/openai/gpt-oss-120b:high,@cf/qwen/qwen3.8-27b:low");
+const CLOUDFLARE_PREMIUM_MODELS = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_MODELS") ?? "@cf/zai-org/glm-5.3:low,@cf/deepseek-ai/deepseek-v4.1-flash-1017:high");
+const CLOUDFLARE_PREMIUM_SLOW = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_SLOW") ?? "@cf/openai/gpt-oss-120b:high,@cf/qwen/qwen3.8-27b:low");
 
 function cloudflareText(models: { model: string; effort?: string }[]) {
   return async (msg: string, emit: Emit, signal: AbortSignal): Promise<string> => {
