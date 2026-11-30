@@ -160,6 +160,7 @@ export function createAI(cloud) {
    */
   async function build(opts) {
     const { prompt, code = '', assets = {}, projectId, signal, onProgress, deviceKey = 'strong', deviceReady = false, fix = false, premium = false } = opts;
+    let ultra = !!opts.ultra && !premium && !fix;
     // premium runs on the server only; its job number lets continuing and fixing reuse the same credit
     const where = premium ? 'cloud' : (opts.where || 'auto');
     let job = opts.job || '';
@@ -235,13 +236,22 @@ export function createAI(cloud) {
     const assetList = Object.entries(assets).map(([id, a]) => ({ id, kind: a.kind, description: a.description }));
 
     const runCloud = async () => {
-      let ended = await streamOnce({ prompt, code, assets: assetList, fix, patch, premium, job: job || undefined }, onText, onStatus, signal, onJob);
+      let ended;
+      try {
+        ended = await streamOnce({ prompt, code, assets: assetList, fix, patch, premium, ultra, job: job || undefined }, onText, onStatus, signal, onJob);
+      } catch (err) {
+        // today's Ultra builds are used up: carry on with the regular AI
+        if (err.code !== 'ultra_quota' || text.trim()) throw err;
+        ultra = false;
+        note = '🚀 ' + err.message;
+        ended = await streamOnce({ prompt, code, assets: assetList, fix, patch, premium, job: job || undefined }, onText, onStatus, signal, onJob);
+      }
       if (patch) return;
       // A long answer can outlast one server request: ask the AI to carry on from where it stopped.
       for (let i = 0; i < 3 && ended !== 'end_turn' && !parseAnswer(text).complete; i++) {
         phase = 'continuing';
         report();
-        ended = await streamOnce({ prompt, code, assets: assetList, partial: text, fix, premium, job: job || undefined }, onText, onStatus, signal, onJob);
+        ended = await streamOnce({ prompt, code, assets: assetList, partial: text, fix, premium, ultra, job: job || undefined }, onText, onStatus, signal, onJob);
       }
     };
     const runDevice = async () => {
@@ -315,6 +325,7 @@ addEventListener('unhandledrejection',function(e){add('Unhandled promise: '+(e.r
 if(!test)return;
 var shown=false,isPic=function(s){var a=window.ASSETS||{};for(var k in a){if(a[k]&&String(s).indexOf(a[k])>=0)return true}return false};
 try{var P=CanvasRenderingContext2D.prototype,di=P.drawImage;P.drawImage=function(im){try{if(im&&im.src&&isPic(im.src))shown=true}catch(e){}return di.apply(this,arguments)}}catch(e){}
+['WebGLRenderingContext','WebGL2RenderingContext'].forEach(function(n){try{var G=window[n]&&window[n].prototype;if(!G)return;['texImage2D','texSubImage2D'].forEach(function(f){var o=G[f];if(o)G[f]=function(){try{for(var i=0;i<arguments.length;i++){var a=arguments[i];if(a&&a.src&&isPic(a.src))shown=true}}catch(e){}return o.apply(this,arguments)}})}catch(e){}});
 function picsShown(){if(shown)return true;var els=document.querySelectorAll('*');for(var i=0;i<els.length;i++){var e=els[i];if(e.tagName=='IMG'&&isPic(e.src))return true;var bg=getComputedStyle(e).backgroundImage;if(bg&&bg!='none'&&isPic(bg))return true}return false}
 addEventListener('load',function(){setTimeout(function(){try{
 var b=[].slice.call(document.querySelectorAll('button,[role=button]')).find(function(x){return /התחל|שחק|start|play|go|▶/i.test(x.textContent)});
@@ -323,7 +334,7 @@ var x=innerWidth/2,y=innerHeight/2,t=document.elementFromPoint(x,y)||document.bo
 ['pointerdown','mousedown','touchstart','pointerup','mouseup','click'].forEach(function(n){try{t.dispatchEvent(n.indexOf('touch')==0?new Event(n,{bubbles:true}):new MouseEvent(n,{bubbles:true,clientX:x,clientY:y}))}catch(e){}});
 ['ArrowRight','ArrowLeft',' ','ArrowUp','Enter'].forEach(function(k,i){setTimeout(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:k,code:k==' '?'Space':k,bubbles:true}));setTimeout(function(){document.dispatchEvent(new KeyboardEvent('keyup',{key:k,code:k==' '?'Space':k,bubbles:true}))},200)},i*250)});
 }catch(e){add(e&&e.message||e)}setTimeout(function(){
-if(Object.keys(window.ASSETS||{}).length&&!picsShown())add('The game never shows the pictures: draw them with ctx.drawImage(IMG.id, x, y, w, h) when imgReady(IMG.id), keeping the simple shape only until the picture has loaded');
+if(Object.keys(window.ASSETS||{}).length&&!picsShown())add('The game never shows the pictures: in 2D draw them with ctx.drawImage(IMG.id, x, y, w, h) when imgReady(IMG.id), keeping the simple shape only until the picture has loaded; in 3D use them as textures or THREE.Sprite');
 try{parent.postMessage({type:'app-test-done',errors:errs},'*')}catch(e){}},2600)},600)});
 })();</script>\n`;
 

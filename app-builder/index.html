@@ -56,7 +56,7 @@ main { display: grid; grid-template-columns: 300px minmax(0, 1fr) minmax(320px, 
 .ai-img img { max-width: 100%; max-height: 100%; }
 .ai-img.drawing { animation: ai-pulse 1s ease-in-out infinite alternate; }
 @keyframes ai-pulse { from { opacity: .5; } to { opacity: 1; } }
-.ai-engine { display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); }
+.ai-engine { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--card); }
 .ai-engine .premium { font-weight: 700; color: #b7791f; }
 .ai-engine .premium.on { background: linear-gradient(135deg, #ffd93d, #ff9f1c); color: #3b2500; border-color: transparent; }
 dialog h4 { margin: 14px 0 6px; }
@@ -165,6 +165,11 @@ nav.mobile { display: none; }
         </div>
       </div>
       <div class="ai-engine" id="aiEngine" hidden>
+        <select id="aiLevel" aria-label="רמת ה-AI" title="רגיל: מהיר וללא הגבלה · אולטרה: ה-AI החינמי הכי חזק, 5 ביום · משודרג: בתשלום עם קרדיטים">
+          <option value="normal">⚡ רגיל</option>
+          <option value="ultra">🚀 אולטרה</option>
+          <option value="premium">⭐ משודרג</option>
+        </select>
         <select id="aiWhere" aria-label="איפה ה-AI רץ">
           <option value="auto">🔀 אוטומטי</option>
           <option value="cloud">☁️ בענן</option>
