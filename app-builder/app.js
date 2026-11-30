@@ -347,6 +347,7 @@ async function aiSend(text) {
   aiAbort = new AbortController();
   setAiBusy(true);
   let previewed = false;
+  let shownPictures = 0;
   try {
     const res = await ai.build({
       prompt: text, code, assets, projectId: target.id, signal: aiAbort.signal,
@@ -354,13 +355,20 @@ async function aiSend(text) {
       onProgress: (p) => {
         showProgress(bubble, p);
         if (current === target && p.html) els.code.value = p.html;
-        // As soon as the code is complete, show it, even while pictures are still being drawn.
-        if (!previewed && p.phase === 'drawing' && current === target) {
-          previewed = true;
-          const done = { ...assets };
-          for (const [id, img] of Object.entries(p.images)) if (img.status === 'done') done[id] = img;
-          showInFrame(withAssets(parseAnswer(p.text).html, done));
-          setMobileView('preview');
+        // As soon as the code is complete: save it (nothing is lost if the page closes) and show it.
+        // Then every picture that arrives appears in the game.
+        const codeReady = ['drawing', 'done'].includes(p.phase) && !p.patched;
+        const done = { ...assets };
+        for (const [id, img] of Object.entries(p.images)) if (img.status === 'done') done[id] = img;
+        const pictures = Object.keys(done).length;
+        if (codeReady && (!previewed || pictures > shownPictures)) {
+          const html = parseAnswer(p.text).html;
+          if (html.trim()) {
+            if (!previewed) { target.html = withAssets(html, done); save(target); }
+            previewed = true;
+            shownPictures = pictures;
+            if (current === target) { showInFrame(withAssets(html, done)); setMobileView('preview'); }
+          }
         }
       },
     });
@@ -399,6 +407,21 @@ async function aiSend(text) {
     if (res.note) reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
     if (failed.length) reply += `\n⚠️ ${failed.length} ציורים לא הצליחו, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
     if (res.cut) reply += '\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש "תמשיך" או גרסה פשוטה יותר.';
+    if (res.pending) {
+      reply += '\n🎨 עוד ציורים בדרך. הם יופיעו במשחק לבד כשיהיו מוכנים.';
+      res.pending.then((later) => {
+        // late pictures: add them to the game as it is now (after any fixes) and save
+        const now = splitAssets(target.html);
+        target.html = withAssets(now.code, { ...now.assets, ...later });
+        save(target);
+        if (current === target) { els.code.value = target.html; showInFrame(target.html); }
+        const note = document.createElement('div');
+        note.className = 'msg bot';
+        note.textContent = '🎨 כל הציורים מוכנים והוספתי אותם למשחק!';
+        els.chat.append(note);
+        els.chat.scrollTop = els.chat.scrollHeight;
+      });
+    }
     if (fixed && !errors.length) reply += `\n🔧 בדקתי את המשחק ותיקנתי ${fixed > 1 ? 'כמה שגיאות' : 'שגיאה'} שמצאתי.`;
     else if (errors.length) reply += `\n⚠️ נשארה שגיאה: ${errors[0].slice(0, 100)}. אפשר ללחוץ על "🔧 תקן שגיאה".`;
     else reply += '\n🧪 בדקתי: המשחק נטען ורץ בלי שגיאות.';

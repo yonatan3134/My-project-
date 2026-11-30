@@ -15,7 +15,10 @@ export function withAssets(html, assets) {
     info.push({ id, kind: a.kind, description: a.description });
   }
   const safe = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
-  const tag = `<script id="app-assets">window.ASSETS = ${safe(urls)};\nwindow.ASSET_INFO = ${safe(info)};</script>\n`;
+  // The pictures start loading right away into window.IMG, so a game only has to draw them.
+  const tag = `<script id="app-assets">window.ASSETS = ${safe(urls)};\nwindow.ASSET_INFO = ${safe(info)};\n`
+    + `window.IMG = {}; for (var k in window.ASSETS) { window.IMG[k] = new Image(); window.IMG[k].src = window.ASSETS[k]; }\n`
+    + `window.imgReady = function (im) { return !!(im && im.complete && im.naturalWidth > 0); };</script>\n`;
   const clean = html.replace(ASSET_TAG, '');
   const head = clean.match(/<head[^>]*>/i);
   if (head) return clean.replace(head[0], head[0] + '\n' + tag);
@@ -29,7 +32,7 @@ export function splitAssets(html) {
   if (m) {
     try {
       const urls = JSON.parse(m[0].match(/window\.ASSETS = (.*?);\n/)[1]);
-      const info = JSON.parse(m[0].match(/window\.ASSET_INFO = (.*?);<\/script>/)[1]);
+      const info = JSON.parse(m[0].match(/window\.ASSET_INFO = (.*?);(?:\n|<\/script>)/)[1]);
       for (const i of info) if (urls[i.id]) assets[i.id] = { url: urls[i.id], kind: i.kind, description: i.description };
     } catch { /* an edited tag: keep the code, drop the list */ }
   }
@@ -85,6 +88,8 @@ function deviceRequest(prompt, code, assetList, patch = false) {
   const pics = assetList.length ? `\nThe page already has pictures in window.ASSETS (keep using them): ${assetList.map(a => `${a.id} = ${a.description}`).join('; ')}` : '';
   return `The current project:\n\`\`\`html\n${code}\n\`\`\`${pics}\n\nChange requested: ${prompt}\nReturn the whole updated file.`;
 }
+
+const PICTURE_WAIT_MS = 30000;
 
 export function createAI(cloud) {
   const url = SUPABASE_URL + '/functions/v1/ai';
@@ -278,12 +283,22 @@ export function createAI(cloud) {
     if (!answer.html.trim()) throw new Error(answer.message || 'ה-AI לא החזיר קוד. נסה לנסח אחרת');
     phase = 'drawing';
     report();
-    await Promise.all(jobs);
-    const merged = { ...assets };
-    for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
+    // Pictures can be slow (free services queue up). Wait a little, then finish with what's ready;
+    // the rest arrive through `pending` and are added to the game when they're done.
+    const collect = () => {
+      const merged = { ...assets };
+      for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
+      return merged;
+    };
+    const allDone = Promise.all(jobs);
+    await Promise.race([allDone, new Promise(r => setTimeout(r, PICTURE_WAIT_MS))]);
+    const waiting = Object.values(images).some(i => i.status === 'drawing');
     phase = 'done';
     report();
-    return { message: answer.message, code: answer.html, assets: merged, images, cut: !answer.complete, provider, note, job };
+    return {
+      message: answer.message, code: answer.html, assets: collect(), images, cut: !answer.complete, provider, note, job,
+      pending: waiting ? allDone.then(() => { report(); return collect(); }) : null,
+    };
   }
 
   return { build };
@@ -298,13 +313,18 @@ function add(m){m=String(m).slice(0,300);if(errs.indexOf(m)<0&&errs.length<5){er
 addEventListener('error',function(e){add((e.message||'Error')+(e.lineno?' (line '+e.lineno+')':''))});
 addEventListener('unhandledrejection',function(e){add('Unhandled promise: '+(e.reason&&e.reason.message||e.reason))});
 if(!test)return;
+var shown=false,isPic=function(s){var a=window.ASSETS||{};for(var k in a){if(a[k]&&String(s).indexOf(a[k])>=0)return true}return false};
+try{var P=CanvasRenderingContext2D.prototype,di=P.drawImage;P.drawImage=function(im){try{if(im&&im.src&&isPic(im.src))shown=true}catch(e){}return di.apply(this,arguments)}}catch(e){}
+function picsShown(){if(shown)return true;var els=document.querySelectorAll('*');for(var i=0;i<els.length;i++){var e=els[i];if(e.tagName=='IMG'&&isPic(e.src))return true;var bg=getComputedStyle(e).backgroundImage;if(bg&&bg!='none'&&isPic(bg))return true}return false}
 addEventListener('load',function(){setTimeout(function(){try{
 var b=[].slice.call(document.querySelectorAll('button,[role=button]')).find(function(x){return /התחל|שחק|start|play|go|▶/i.test(x.textContent)});
 if(b)b.click();
 var x=innerWidth/2,y=innerHeight/2,t=document.elementFromPoint(x,y)||document.body;
 ['pointerdown','mousedown','touchstart','pointerup','mouseup','click'].forEach(function(n){try{t.dispatchEvent(n.indexOf('touch')==0?new Event(n,{bubbles:true}):new MouseEvent(n,{bubbles:true,clientX:x,clientY:y}))}catch(e){}});
 ['ArrowRight','ArrowLeft',' ','ArrowUp','Enter'].forEach(function(k,i){setTimeout(function(){document.dispatchEvent(new KeyboardEvent('keydown',{key:k,code:k==' '?'Space':k,bubbles:true}));setTimeout(function(){document.dispatchEvent(new KeyboardEvent('keyup',{key:k,code:k==' '?'Space':k,bubbles:true}))},200)},i*250)});
-}catch(e){add(e&&e.message||e)}setTimeout(function(){try{parent.postMessage({type:'app-test-done',errors:errs},'*')}catch(e){}},2600)},600)});
+}catch(e){add(e&&e.message||e)}setTimeout(function(){
+if(Object.keys(window.ASSETS||{}).length&&!picsShown())add('The game never shows the pictures: draw them with ctx.drawImage(IMG.id, x, y, w, h) when imgReady(IMG.id), keeping the simple shape only until the picture has loaded');
+try{parent.postMessage({type:'app-test-done',errors:errs},'*')}catch(e){}},2600)},600)});
 })();</script>\n`;
 
 /** The page with the error reporter in front of everything else. */
@@ -352,7 +372,7 @@ async function drawWithHorde(desc, kind, style, signal) {
   if (!start.ok) throw new Error(`AI Horde HTTP ${start.status}`);
   const { id } = await start.json();
   if (!id) throw new Error('AI Horde did not start');
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 30; i++) {
     await new Promise((r, j) => { const t = setTimeout(r, 5000); signal?.addEventListener('abort', () => { clearTimeout(t); j(new Error('הבנייה נעצרה.')); }); });
     const check = await (await fetch(`${base}/generate/check/${id}`, { headers, signal })).json();
     if (check.faulted) throw new Error('AI Horde failed');

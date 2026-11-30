@@ -31,7 +31,9 @@ Answer in exactly this order:
 
 The page:
 - Self-contained: all CSS and JavaScript inline. No network requests, except loading the pictures and, when really needed, a library from https://cdn.jsdelivr.net/npm/ pinned to an exact version.
-- Pictures: window.ASSETS[id] holds each picture's URL (window.ASSETS is defined before your code runs). A picture can be missing or still loading, so always have a fallback (draw a shape or an emoji) until it loads.
+- Pictures: before your code runs, every picture is already loading as an Image in window.IMG[id] (its URL is in window.ASSETS[id]). Draw them; never leave the game with plain shapes when a picture exists. Use exactly this pattern:
+    if (imgReady(IMG.player)) ctx.drawImage(IMG.player, x, y, w, h); else { /* simple shape or emoji until it loads */ }
+  For HTML elements use <img src="..."> with ASSETS[id], or a CSS background-image. A full-screen background picture is drawn first, stretched to the canvas.
 - Hebrew text with <html lang="he" dir="rtl">, unless the user writes in another language.
 - Works and looks good on a phone and a computer. Games: a canvas that fills its space and scales, on-screen touch controls as well as the keyboard, a start screen, score, game over and play again. Make it feel alive: smooth movement, juicy feedback, sounds with the Web Audio API.
 - It runs inside a sandboxed iframe where localStorage, sessionStorage, cookies and IndexedDB throw; keep state in memory or wrap storage in try/catch.
@@ -595,13 +597,19 @@ async function drawImage(r: ImageReq) {
   const services = [viaCloudflare, viaTogether, viaGemini, viaPollinations];
   const awake = services.filter((f) => !resting("img:" + f.name));
   for (const provider of awake.length ? awake : services) {
-    try {
-      const img = await provider(prompt, r.kind);
-      if (img) return img;
-    } catch (err) {
-      const why = (err as Error).message.slice(0, 160);
-      errors.push(`${provider.name}: ${why}`);
-      restAfter("img:" + provider.name, why);
+    // a passing glitch gets one more try; only running out of allowance (or wanting payment) sends a service to rest
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const img = await provider(prompt, r.kind);
+        if (img) return img;
+        break; // no key for this service
+      } catch (err) {
+        const why = (err as Error).message.slice(0, 160);
+        const outOfAllowance = /\b(402|429)\b|daily|quota|neurons|subscription|billing|credits|purchase/i.test(why);
+        if (outOfAllowance) { restAfter("img:" + provider.name, why); errors.push(`${provider.name}: ${why}`); break; }
+        if (attempt === 1) errors.push(`${provider.name}: ${why}`);
+        else await new Promise((res) => setTimeout(res, 1500));
+      }
     }
   }
   throw new Error("no image service answered (" + errors.join(" | ") + ")");
