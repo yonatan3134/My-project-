@@ -326,13 +326,16 @@ const CODE_PROVIDERS: CodeProvider[] = [
 // GLM 5.3 and DeepSeek V4.1 need Cloudflare's Workers Paid plan; until then they refuse at once and Qwen 3.8 writes.
 const PREMIUM_PROVIDERS: CodeProvider[] = [
   { name: "claude", ready: () => !!Deno.env.get("ANTHROPIC_API_KEY"), run: viaClaude },
-  { name: "cloudflare-premium", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_MODELS)(m, e, s) },
-  // Kimi K2 on Groq: a strong coding model, and fast; gpt-oss there thinking harder as the next choice
+  // the strongest Cloudflare models (Workers Paid plan only; on the free plan they refuse at once)
+  { name: "cloudflare-top", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_MODELS)(m, e, s) },
+  // Kimi K2 on Groq: a strong coding model, and fast (a whole game in about half a minute)
   compatProvider(COMPAT.groq, {
     name: "groq-premium",
     prefer: [/kimi-k2/i, /gpt-oss-120b/i, /qwen.*coder/i],
     extra: (model) => (/gpt-oss/i.test(model) ? { reasoning_effort: "high" } : {}),
   }),
+  // free-plan Cloudflare models thinking harder: good, but slow (a game can take several server requests)
+  { name: "cloudflare-premium", ready: cloudflareReady, run: (m, e, s) => cloudflareText(CLOUDFLARE_PREMIUM_SLOW)(m, e, s) },
 ];
 
 /** The service key: lets the server (and only the server) change credits. */
@@ -536,7 +539,8 @@ const modelList = (v: string) => v.split(",").map((m) => m.trim()).filter(Boolea
 const CLOUDFLARE_CODE_MODELS = modelList(Deno.env.get("CLOUDFLARE_CODE_MODELS") ?? "@cf/openai/gpt-oss-120b,@cf/qwen/qwen2.5-coder-32b-instruct,@cf/meta/llama-4-scout-17b-16e-instruct");
 // GLM 5.3 and DeepSeek V4.1 need Cloudflare's Workers Paid plan. On the free plan premium is gpt-oss thinking
 // harder (Qwen 3.8 is strong but writes slowly: a game took several server requests).
-const CLOUDFLARE_PREMIUM_MODELS = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_MODELS") ?? "@cf/zai-org/glm-5.3:low,@cf/deepseek-ai/deepseek-v4.1-flash-1017:high,@cf/openai/gpt-oss-120b:high,@cf/qwen/qwen3.8-27b:low");
+const CLOUDFLARE_PREMIUM_MODELS = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_MODELS") ?? "@cf/zai-org/glm-5.3:low,@cf/deepseek-ai/deepseek-v4.1-flash-1017:high");
+const CLOUDFLARE_PREMIUM_SLOW = modelList(Deno.env.get("CLOUDFLARE_PREMIUM_SLOW") ?? "@cf/openai/gpt-oss-120b:high,@cf/qwen/qwen3.8-27b:low");
 
 function cloudflareText(models: { model: string; effort?: string }[]) {
   return async (msg: string, emit: Emit, signal: AbortSignal): Promise<string> => {

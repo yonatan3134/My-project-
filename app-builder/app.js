@@ -299,7 +299,7 @@ function progressBubble() {
 function showProgress(bubble, p) {
   const lines = p.html ? p.html.split('\n').length : 0;
   const who = {
-    claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'groq-premium': '⭐ משודרג', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
+    claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'cloudflare-top': '⭐ משודרג', 'groq-premium': '⭐ משודרג', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
     openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר',
   }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
