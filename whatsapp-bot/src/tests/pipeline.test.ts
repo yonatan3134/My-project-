@@ -478,3 +478,25 @@ test("the AI's trivia polls keep the right answer only when it is one of the opt
   const off = draftToPayload({ ...base, correct_option: "ליאון" }, "creative", 0);
   assert.ok("payload" in off && off.payload.correctOption === undefined);
 });
+
+import { VideoLibrary } from "../media/library.js";
+
+test("library videos: one every N posts, each channel gets each video once, always with the credit", async () => {
+  const config = makeConfig([{ id: "a", mode: "creative", formats: { text: 1, poll: 0, image: 0, video: 0 } }, { id: "b", mode: "creative", formats: { text: 1, poll: 0, image: 0, video: 0 } }]);
+  const store = new Store(":memory:");
+  const lib = new VideoLibrary(store);
+  // two ready videos, the second only for channel b (inserted directly: converting needs a real file)
+  store.db.prepare("INSERT INTO videos (id, name, credit, caption, target, status, created_at) VALUES ('v1','x','עומר לוי','', 'all', 'ready', 1), ('v2','y','עומר לוי','סרטון מטורף', 'b', 'ready', 2)").run();
+  store.set("video_every:a", "3");
+  store.set("video_every:b", "3");
+  const sender = new ScriptedSender();
+  const { store: st } = await simulate({ config, days: 1, start: START, sender, store, library: lib });
+  const rows = st.db.prepare("SELECT channel_id, payload FROM queue WHERE status = 'sent' AND is_followup = 0 ORDER BY sent_at").all() as { channel_id: string; payload: string }[];
+  const videos = rows.filter((r) => JSON.parse(r.payload).videoId);
+  assert.deepEqual(videos.map((r) => `${r.channel_id}:${JSON.parse(r.payload).videoId}`).sort(), ["a:v1", "b:v1", "b:v2"]);
+  assert.ok(videos.every((r) => JSON.parse(r.payload).text.includes("📹 קרדיט: עומר לוי")));
+  const a = rows.filter((r) => r.channel_id === "a").map((r) => Boolean(JSON.parse(r.payload).videoId));
+  assert.equal(a.indexOf(true), 0, "the first slot of a channel with a waiting video is the video");
+  assert.equal(lib.nextFor("a"), null);
+  assert.equal(lib.nextFor("b"), null);
+});

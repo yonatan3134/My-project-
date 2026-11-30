@@ -60,6 +60,7 @@ export interface SimOptions {
   /** called on every simulated step, e.g. to break the connection for a while */
   onStep?: (now: number) => void;
   isConnected?: (now: number) => boolean;
+  library?: import("./media/library.js").VideoLibrary;
 }
 
 export interface SimResult {
@@ -87,6 +88,7 @@ export async function simulate(opts: SimOptions): Promise<SimResult> {
   }
 
   const scheduler = new Scheduler({
+    library: opts.library,
     store,
     config,
     sender,

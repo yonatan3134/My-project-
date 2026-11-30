@@ -64,6 +64,17 @@ export const PAGE = `<!doctype html>
   </section>
 
   <section class="card">
+    <h2>📹 ספריית סרטונים</h2>
+    <p class="hint">סרטונים שמותר לך לפרסם: שלך, או של יוצרים שנתנו לך רשות. כל סרטון יוצא פעם אחת בכל ערוץ, תמיד עם הקרדיט. כמה פעמים הבוט משלב סרטון קובעים בניהול של כל ערוץ.</p>
+    <label>קובץ וידאו</label><input id="vFile" type="file" accept="video/*">
+    <div class="grid2"><div><label>קרדיט (חובה), למשל: עומר לוי @omerlevi</label><input id="vCredit"></div><div><label>לאיזה ערוץ</label><select id="vTarget"></select></div></div>
+    <label>כיתוב (לא חובה)</label><input id="vCaption" placeholder="ריק = כיתוב קצר אוטומטי">
+    <label><input type="checkbox" id="vOk" style="width:auto"> יש לי רשות לפרסם את הסרטון הזה</label>
+    <div class="row" style="margin-top:8px"><button id="vUpload">⬆️ להעלות</button><span class="hint" id="vMsg"></span></div>
+    <div id="vList" style="margin-top:10px"></div>
+  </section>
+
+  <section class="card">
     <h2>🗓️ הודעה מתוזמנת</h2>
     <p class="hint">נכתבת עכשיו ויוצאת בדיוק בזמן שבוחרים, לערוץ אחד או לכולם.</p>
     <div class="grid2"><div><label>ערוץ</label><select id="schCh"></select></div><div><label>מתי</label><input id="schAt" type="datetime-local"></div></div>
@@ -206,7 +217,15 @@ function render() {
   $("pendingCard").style.display = s.pendingTotal ? "" : "none";
   $("msBox").checked = s.milestones;
   const chOpts = '<option value="all">📢 כל הערוצים</option>' + s.channels.filter((c) => c.enabled && c.mode !== "off").map((c) => '<option value="' + esc(c.id) + '">' + esc(c.name) + "</option>").join("");
-  for (const id of ["schCh", "evCh"]) { const el = $(id), v = el.value; if (!el.dataset.filled || el.options.length !== s.channels.length + 1) { el.innerHTML = chOpts; el.dataset.filled = "1"; if (v) el.value = v; } }
+  const VST = { processing: "⏳ מכין", ready: "✅ מוכן", error: "❌ שגיאה" };
+  $("vList").innerHTML = s.videos.map((v) => '<div class="post"><div class="t">🎬 ' + esc(v.name) + "<small>" + VST[v.status] + (v.error ? " – " + esc(v.error) : "") +
+    " · קרדיט: " + esc(v.credit) + " · " + esc(v.target === "all" ? "כל הערוצים" : ((s.channels.find((c) => c.id === v.target) || {}).name || v.target)) +
+    (v.seconds ? " · " + v.seconds + " שנ׳" : "") + " · פורסם ב-" + v.posted + " ערוצים</small></div>" +
+    (v.status === "ready" ? '<button class="light vsend" data-id="' + v.id + '" style="padding:6px 10px" title="לשלוח עכשיו">📤</button>' : "") +
+    '<button class="danger vdel" data-id="' + v.id + '" title="למחוק">🗑</button></div>').join("") || '<p class="hint">אין עדיין סרטונים.</p>';
+  document.querySelectorAll("#vList .vsend").forEach((b) => b.onclick = async () => { if (!confirm("לשלוח את הסרטון עכשיו לכל הערוצים שהוא מיועד להם?")) return; try { await post("/api/video-send", { id: b.dataset.id }); toast("📤 הסרטון בדרך"); } catch (e) { toast(e.message); } });
+  document.querySelectorAll("#vList .vdel").forEach((b) => b.onclick = async () => { if (!confirm("למחוק את הסרטון מהספרייה?")) return; try { await post("/api/video-delete", { id: b.dataset.id }); load(); } catch (e) { toast(e.message); } });
+  for (const id of ["schCh", "evCh", "vTarget"]) { const el = $(id), v = el.value; if (!el.dataset.filled || el.options.length !== s.channels.length + 1) { el.innerHTML = chOpts; el.dataset.filled = "1"; if (v) el.value = v; } }
   $("schList").innerHTML = s.scheduled.map((x) => '<div class="post"><div class="t">' + esc(x.text) + "<small>" + esc(x.channel) + " · " + new Date(x.at).toLocaleString("he-IL", { weekday:"short", day:"numeric", month:"numeric", hour:"2-digit", minute:"2-digit" }) + '</small></div><button class="danger" data-ids="' + x.ids.join(",") + '">🗑</button></div>').join("");
   document.querySelectorAll("#schList button").forEach((b) => b.onclick = async () => {
     try { for (const id of b.dataset.ids.split(",")) await post("/api/discard", { id: Number(id) }); toast("בוטל"); load(); } catch (e) { toast(e.message); }
@@ -284,6 +303,7 @@ function renderChannels(list) {
       '<label>טקסט קבוע שיישלח כמו שהוא (למשל "תעקבו ותזמינו חברים!")</label><textarea class="spT">' + esc(sp.text ?? "") + "</textarea>" +
       '<label>או: הוראה ל-AI (למשל "חידה קשה במיוחד" או "סקר על הדמות הכי אהובה")</label><textarea class="spP">' + esc(sp.prompt ?? "") + "</textarea>" +
       (live ? '<h3 style="font-size:15px;margin:14px 0 0">🛡️ אישור לפני פרסום</h3><label><input type="checkbox" class="appr" style="width:auto"' + (c.approve ? " checked" : "") + '> כל פוסט מחכה לאישור שלי באתר לפני שהוא יוצא</label>' : "") +
+      (live ? '<label style="margin-top:10px">📹 סרטון מספריית הסרטונים אחרי כל <input type="number" class="vevery" min="0" max="50" style="width:70px;display:inline-block" value="' + (c.videoEvery ?? 4) + '"> פוסטים (0 = בלי)</label>' : "") +
       (live ? '<label style="margin-top:10px"><input type="checkbox" class="shab" style="width:auto"' + (c.shabbat ? " checked" : "") + '> 🕯️ לא לפרסם בשבת (משישי אחה"צ עד מוצאי שבת, בערך)</label>' : "") +
       '<h3 style="font-size:15px;margin:14px 0 0">📈 מה עובד בערוץ</h3>' + perfHtml(c.perf) +
       (live && S.knowledgeFiles.length ? '<h3 style="font-size:15px;margin:14px 0 0">📚 קובץ ידע לחידות</h3>' +
@@ -320,6 +340,10 @@ function renderChannels(list) {
         "<br>עכשיו פותחים את הערוץ בטלפון ובודקים מה באמת הופיע. מה שסומן ✅ ולא מופיע, וואטסאפ לא הציגה.";
     } catch (e) { out.textContent = e.message; }
     b.disabled = false;
+  });
+  document.querySelectorAll(".ch .vevery").forEach((el) => el.onchange = async () => {
+    const id = el.closest(".ch").dataset.id;
+    try { await post("/api/video-every", { id, every: Number(el.value) }); toast(Number(el.value) ? "📹 סרטון אחרי כל " + el.value + " פוסטים" : "בלי סרטונים מהספרייה בערוץ הזה"); } catch (e) { toast(e.message); }
   });
   document.querySelectorAll(".ch .shab").forEach((b) => b.onchange = async () => {
     const id = b.closest(".ch").dataset.id;
@@ -468,6 +492,23 @@ async function loadQueue() {
   } catch { $("queue").innerHTML = '<p class="hint">לא הצלחתי לטעון</p>'; }
 }
 $("qCh").onchange = loadQueue;
+["vCredit", "vCaption"].forEach((id) => $(id).addEventListener("input", () => editing = true));
+$("vUpload").onclick = async () => {
+  const f = $("vFile").files[0];
+  if (!f) { toast("בחר קובץ וידאו"); return; }
+  if (!$("vCredit").value.trim()) { toast("צריך קרדיט"); return; }
+  if (!$("vOk").checked) { toast("צריך לאשר שיש לך רשות לפרסם"); return; }
+  const q = new URLSearchParams({ name: f.name, credit: $("vCredit").value.trim(), caption: $("vCaption").value.trim(), target: $("vTarget").value });
+  $("vUpload").disabled = true; $("vMsg").textContent = "מעלה... (" + Math.round(f.size / 1048576) + "MB)";
+  try {
+    const r = await fetch("/api/video-upload?" + q, { method:"POST", headers:{ "X-Panel":"1", "Content-Type":"application/octet-stream" }, body: f });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "שגיאה");
+    $("vMsg").textContent = "✅ הועלה. הבוט מכין אותו לוואטסאפ (כמה דקות במחשב חלש)";
+    $("vFile").value = ""; $("vCaption").value = ""; $("vOk").checked = false; editing = false; load();
+  } catch (e) { $("vMsg").textContent = "❌ " + e.message; }
+  $("vUpload").disabled = false;
+};
 $("msBox").onchange = async () => { try { await post("/api/milestones", { on: $("msBox").checked }); } catch (e) { toast(e.message); } };
 $("recheckBtn").onclick = async () => { try { await post("/api/recheck"); toast("🔄 הבוט בודק את כל הערוצים מחדש. זה לוקח דקה-שתיים"); } catch (e) { toast(e.message); } };
 ["schText", "schAt", "evName", "evDate", "evText", "evHour"].forEach((id) => $(id).addEventListener("input", () => editing = true));
