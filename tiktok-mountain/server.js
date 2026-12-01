@@ -1,130 +1,178 @@
 // Mountain race server: listens to gifts on a TikTok LIVE and sends the game state
-// to the screen page (for OBS / TikTok LIVE Studio) and to the control panel.
+// to the stream screen (for OBS / TikTok LIVE Studio) and to the control panel.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { TikTokLiveConnection, WebcastEvent, ControlEvent } from 'tiktok-live-connector';
-import { createGame, startRound, addGift, checkTimer, finish, ranking, updateSettings, prizeCoins } from './game.js';
+import { createGame, startRound, addGift, checkTimer, finish, ranking, updateSettings, prizeCoins, DEFAULT_SETTINGS } from './game.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT) || 8080;
+const START_PORT = Number(process.env.PORT) || 8080;
 const dataDir = path.join(dir, 'data');
 const stateFile = path.join(dataDir, 'state.json');
 const winnersFile = path.join(dataDir, 'winners.json');
-fs.mkdirSync(dataDir, { recursive: true });
+const configFile = path.join(dataDir, 'config.json'); // private: never sent to the screens
 
 // ---------- saved state ----------
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
-const { username: savedUsername = '', ...savedGame } = readJson(stateFile, {});
-const game = Object.assign(createGame(), savedGame);
-let username = savedUsername;
-let winners = readJson(winnersFile, []);
-
 function writeJson(file, value) {
   try {
     fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(value, null, 2));
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
+    fs.renameSync(tmp, file);
   } catch (err) {
-    console.error(`[save] לא הצלחתי לשמור את ${path.basename(file)}: ${err.message}`);
+    console.error(`[save] could not save ${path.basename(file)}: ${err.message}`);
   }
 }
-function save() { writeJson(stateFile, { ...game, username }); }
+
+const { username: savedUsername = '', ...savedGame } = readJson(stateFile, {});
+const game = Object.assign(createGame(), savedGame);
+game.settings = { ...DEFAULT_SETTINGS, ...(savedGame.settings || {}) };
+let username = savedUsername;
+let winners = readJson(winnersFile, []);
+let config = readJson(configFile, {});
+
+const save = () => writeJson(stateFile, { ...game, username });
+const saveWinners = () => writeJson(winnersFile, winners);
 
 // ---------- TikTok connection ----------
 let connection = null;
 let live = { status: 'offline', message: 'לא מחובר' }; // offline | connecting | connected | error
 let wantConnected = false;
 let retryTimer = null;
+let retryDelay = 15_000;
 
-function setLive(status, message) {
+function setLive(status, message, detail = '') {
   live = { status, message };
-  console.log(`[tiktok] ${status}: ${message}`);
+  console.log(`[tiktok] ${status}${username ? ' @' + username : ''}${detail ? ' - ' + detail : ''}`);
   broadcast();
 }
 
 async function connectTikTok(name) {
-  disconnectTikTok();
-  username = String(name || '').trim().replace(/^@/, '');
+  stopConnection();
+  username = String(name || '').trim().replace(/^https?:\/\/(www\.)?tiktok\.com\//i, '').replace(/^@/, '').replace(/[/?#].*$/, '');
   if (!username) return setLive('error', 'צריך להכניס שם משתמש');
   wantConnected = true;
   save();
   setLive('connecting', `מתחבר ל-@${username}...`);
 
-  const conn = new TikTokLiveConnection(username, { enableExtendedGiftInfo: true });
+  const options = { enableExtendedGiftInfo: true };
+  if (config.signApiKey) options.signApiKey = config.signApiKey;
+  let conn;
+  try {
+    conn = new TikTokLiveConnection(username, options);
+  } catch (err) {
+    return scheduleRetry(`שגיאה: ${err.message}`);
+  }
   connection = conn;
 
   conn.on(WebcastEvent.GIFT, (data) => {
+    if (connection !== conn) return;
     const details = data.giftDetails || {};
+    const extra = data.extendedGiftInfo || {};
     // Gifts that can be sent in a streak arrive many times; count them once, when the streak ends.
     if (details.giftType === 1 && !data.repeatEnd) return;
-    const perGift = details.diamondCount || data.extendedGiftInfo?.diamond_count || 0;
+    const perGift = details.diamondCount || extra.diamond_count || 0;
     const count = data.repeatCount || 1;
     handleGift({
       userId: data.user?.userId || data.user?.uniqueId,
       name: data.user?.nickname || data.user?.uniqueId,
       avatar: data.user?.profilePicture?.urls?.[0] || '',
-      giftName: details.giftName || data.extendedGiftInfo?.name || 'מתנה',
-      image: details.giftImage?.giftPictureUrl || data.extendedGiftInfo?.image?.url_list?.[0] || '',
+      giftName: details.giftName || extra.name || 'מתנה',
+      image: details.giftImage?.giftPictureUrl || extra.image?.url_list?.[0] || '',
       coins: perGift * count,
+      count,
     });
   });
   conn.on(WebcastEvent.STREAM_END, () => {
+    if (connection !== conn) return;
     wantConnected = false;
+    stopConnection();
     setLive('offline', 'הלייב הסתיים');
   });
   conn.on(ControlEvent.DISCONNECTED, () => {
     if (connection !== conn) return;
-    if (wantConnected) scheduleRetry('החיבור נפל, מנסה שוב');
+    if (wantConnected) scheduleRetry('החיבור נפל');
     else setLive('offline', 'מנותק');
+  });
+  conn.on(ControlEvent.ERROR, (err) => {
+    if (connection === conn) console.error('[tiktok] error:', err?.info || err?.message || err);
   });
 
   try {
     const state = await conn.connect();
     if (connection !== conn) return;
-    setLive('connected', `מחובר ל-@${username} (חדר ${state.roomId})`);
+    retryDelay = 15_000;
+    setLive('connected', `מחובר ל-@${username} ✓`);
+    console.log(`[tiktok] room ${state.roomId}`);
   } catch (err) {
     if (connection !== conn) return;
-    const text = String(err?.message || err);
-    const offline = /offline|not live|UserOffline/i.test(text) || err?.name === 'UserOfflineError';
-    scheduleRetry(offline ? `@${username} לא בלייב כרגע, מנסה שוב` : `שגיאה: ${text}`);
+    scheduleRetry(explainError(err), String(err?.message || err));
   }
 }
 
-function scheduleRetry(message) {
-  setLive('error', `${message} בעוד 20 שניות`);
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => { if (wantConnected) connectTikTok(username); }, 20_000);
+function explainError(err) {
+  const text = String(err?.message || err);
+  if (err?.name === 'UserOfflineError' || /offline|not live|isn't online/i.test(text)) return `@${username} לא בלייב כרגע`;
+  if (/room ?id/i.test(text)) return `לא מצאתי לייב פעיל של @${username}. ודא שאתה בלייב ושהשם נכון`;
+  if (/not found|doesn't exist|user_not_found/i.test(text)) return `לא מצאתי את המשתמש @${username}`;
+  if (/rate|429|limit/i.test(text)) return 'יותר מדי ניסיונות. אפשר להוסיף מפתח Euler בהגדרות המתקדמות';
+  if (/ENOTFOUND|ECONN|ETIMEDOUT|network|socket/i.test(text)) return 'אין חיבור לאינטרנט';
+  return `שגיאה: ${text.slice(0, 120)}`;
 }
 
-function disconnectTikTok() {
-  wantConnected = false;
+function scheduleRetry(message, detail = '') {
+  const seconds = Math.round(retryDelay / 1000);
+  setLive('error', `${message}. מנסה שוב בעוד ${seconds} שניות`, `${detail || 'failed'} (retry in ${seconds}s)`);
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => { if (wantConnected) connectTikTok(username); }, retryDelay);
+  retryDelay = Math.min(retryDelay * 2, 120_000);
+}
+
+function stopConnection() {
   clearTimeout(retryTimer);
   const old = connection;
   connection = null;
   if (old) { try { old.disconnect(); } catch {} }
-  if (live.status !== 'offline') setLive('offline', 'מנותק');
+}
+
+function disconnectTikTok() {
+  wantConnected = false;
+  retryDelay = 15_000;
+  stopConnection();
+  setLive('offline', 'מנותק');
 }
 
 // ---------- game ----------
 function handleGift(gift) {
   const result = addGift(game, gift);
-  console.log(`[gift] ${gift.name}: ${gift.giftName} (${gift.coins} מטבעות)${result.counted ? '' : ' - לא נספר, אין סיבוב פעיל'}`);
+  console.log(`[gift] ${gift.name}: ${gift.giftName}${gift.count > 1 ? ' x' + gift.count : ''} = ${gift.coins} coins${result.counted ? '' : ' (not counted: no round running)'}`);
   if (!result.counted) return;
   if (result.won) recordWinner();
   save();
-  broadcast({ type: 'gift', gift: game.lastGift, won: result.won });
+  broadcast({ type: 'gift', gift: { ...game.lastGift, count: gift.count || 1, avatar: result.climber.avatar }, won: result.won });
 }
 
 function recordWinner() {
   if (!game.winner) return;
-  winners.unshift(game.winner);
-  winners = winners.slice(0, 100);
-  writeJson(winnersFile, winners);
-  console.log(`[winner] ${game.winner.name} זכה! פרס: ${game.winner.prize} מטבעות מתוך ${game.winner.totalCoins}`);
+  winners.unshift({ ...game.winner, round: game.round, paid: false });
+  winners = winners.slice(0, 200);
+  saveWinners();
+  console.log(`\n  *** WINNER: ${game.winner.name} - prize ${game.winner.prize} coins (of ${game.winner.totalCoins}) ***\n`);
+}
+
+function endRound() {
+  if (game.status !== 'running') return;
+  finish(game, ranking(game)[0] || null);
+  recordWinner();
+  save();
+  broadcast({ type: 'finished' });
 }
 
 setInterval(() => {
@@ -133,7 +181,7 @@ setInterval(() => {
     save();
     broadcast({ type: 'finished' });
   }
-}, 1000);
+}, 500);
 
 function snapshot() {
   return {
@@ -141,19 +189,23 @@ function snapshot() {
     game: { ...game, ranking: ranking(game), prize: prizeCoins(game) },
     live,
     username,
-    winners: winners.slice(0, 10),
+    hasApiKey: Boolean(config.signApiKey),
+    winners: winners.slice(0, 30),
+    unpaid: winners.filter((w) => !w.paid).reduce((sum, w) => sum + w.prize, 0),
     now: Date.now(),
   };
 }
 
 // ---------- web server ----------
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.mp3': 'audio/mpeg' };
+const publicDir = path.join(dir, 'public');
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
-  let file = url.pathname === '/' ? '/control.html' : url.pathname;
+  let file;
+  try { file = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { res.writeHead(400); return res.end(); }
+  if (file === '/') file = '/control.html';
   if (file === '/overlay') file = '/overlay.html';
-  const full = path.join(dir, 'public', path.normalize(file).replace(/^(\.\.[/\\])+/, ''));
-  if (!full.startsWith(path.join(dir, 'public'))) { res.writeHead(403); return res.end(); }
+  const full = path.join(publicDir, path.normalize(file));
+  if (!full.startsWith(publicDir + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(full, (err, body) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': types[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
@@ -170,41 +222,68 @@ function broadcast(event) {
   }
 }
 
-wss.on('connection', (socket) => {
+let testCounter = 0;
+wss.on('connection', (socket, req) => {
+  // only this computer may control the game
+  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
   socket.send(JSON.stringify(snapshot()));
   socket.on('message', (raw) => {
+    if (!local) return;
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     switch (msg.action) {
       case 'connect': connectTikTok(msg.username); break;
       case 'disconnect': disconnectTikTok(); break;
-      case 'start': startRound(game); save(); broadcast({ type: 'start' }); break;
-      case 'stop': // ends the round now: whoever is highest wins
-        if (game.status === 'running') { finish(game, ranking(game)[0] || null); recordWinner(); save(); broadcast({ type: 'finished' }); }
-        break;
+      case 'start': startRound(game); save(); console.log(`[round] round ${game.round} started`); broadcast({ type: 'start' }); break;
+      case 'stop': endRound(); break;
       case 'settings':
-        updateSettings(game, { summitCoins: Number(msg.summitCoins), roundSeconds: Number(msg.roundSeconds), prizeShare: Number(msg.prizeShare) });
-        save(); broadcast(); break;
-      case 'test-gift': // test button in the control panel
-        handleGift({
-          userId: 'test-' + String(msg.name || 'צופה').slice(0, 30),
-          name: String(msg.name || 'צופה').slice(0, 30),
-          giftName: String(msg.giftName || 'מתנת בדיקה').slice(0, 30),
-          coins: Number(msg.coins) || 1,
+        updateSettings(game, {
+          summitCoins: Number(msg.summitCoins), roundSeconds: Number(msg.roundSeconds), prizeShare: Number(msg.prizeShare),
+          title: msg.title, sound: msg.sound,
         });
+        save(); broadcast(); break;
+      case 'api-key':
+        config.signApiKey = String(msg.key || '').trim();
+        writeJson(configFile, config);
+        broadcast(); break;
+      case 'mark-paid': {
+        const w = winners.find((x) => x.at === msg.at);
+        if (w) { w.paid = Boolean(msg.paid); saveWinners(); broadcast(); }
         break;
+      }
+      case 'clear-winners': winners = []; saveWinners(); broadcast(); break;
+      case 'test-gift': {
+        const name = String(msg.name || `צופה ${++testCounter}`).slice(0, 30);
+        handleGift({ userId: 'test-' + name, name, giftName: String(msg.giftName || 'מתנה').slice(0, 30), coins: Number(msg.coins) || 1, image: '', count: 1 });
+        break;
+      }
     }
   });
 });
 
-server.listen(PORT, () => {
-  console.log('');
-  console.log('  🏔️  מירוץ ההר פועל!');
-  console.log(`  לוח בקרה:        http://localhost:${PORT}`);
-  console.log(`  מסך לשידור (OBS): http://localhost:${PORT}/overlay`);
-  console.log('');
-  if (username && process.env.AUTO_CONNECT !== '0') {
-    // reconnect to the last username after a restart
-    connectTikTok(username);
-  }
-});
+function openBrowser(url) {
+  if (process.env.OPEN_BROWSER !== '1') return;
+  const cmd = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  try { spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true }).unref(); } catch {}
+}
+
+function listen(port) {
+  server.once('error', (err) => {
+    if (err.code === 'EADDRINUSE' && port < START_PORT + 20) return listen(port + 1);
+    console.error('Could not start the server:', err.message);
+    process.exit(1);
+  });
+  server.listen(port, () => {
+    console.log('');
+    console.log('  ==============================================');
+    console.log('  MOUNTAIN RACE is running');
+    console.log(`  Control panel:          http://localhost:${port}`);
+    console.log(`  Stream screen (OBS):    http://localhost:${port}/overlay`);
+    console.log('  Keep this window open during the LIVE. Close it to stop.');
+    console.log('  ==============================================');
+    console.log('');
+    openBrowser(`http://localhost:${port}`);
+    if (username && process.env.AUTO_CONNECT !== '0') connectTikTok(username);
+  });
+}
+listen(START_PORT);

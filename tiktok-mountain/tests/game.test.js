@@ -38,3 +38,24 @@ test('ties go to whoever got there first', () => {
   assert.equal(ranking(g)[0].id, 'a');
   assert.equal(prizeCoins(g), 6);
 });
+
+test('settings ignore bad values and keep good ones', async () => {
+  const { updateSettings } = await import('../game.js');
+  const g = createGame();
+  updateSettings(g, { summitCoins: -5, roundSeconds: NaN, prizeShare: 2, title: '  ', sound: 'yes' });
+  assert.equal(g.settings.summitCoins, 1000);
+  assert.equal(g.settings.prizeShare, 1 / 3);
+  assert.equal(g.settings.title, 'מירוץ ההר');
+  assert.equal(g.settings.sound, true);
+  updateSettings(g, { summitCoins: 500, roundSeconds: 90, prizeShare: 0.5, title: 'הקרב הגדול', sound: false });
+  assert.deepEqual([g.settings.summitCoins, g.settings.roundSeconds, g.settings.prizeShare, g.settings.title, g.settings.sound], [500, 90, 0.5, 'הקרב הגדול', false]);
+});
+
+test('a new round clears the climbers and counts up', () => {
+  const g = startRound(createGame());
+  addGift(g, { userId: 'a', coins: 5 });
+  startRound(g);
+  assert.equal(g.round, 2);
+  assert.equal(g.totalCoins, 0);
+  assert.equal(Object.keys(g.climbers).length, 0);
+});

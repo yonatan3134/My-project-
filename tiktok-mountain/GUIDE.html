@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מירוץ ההר: מדריך</title>
+<style>
+  :root { --bg: #0f1420; --card: #1a2133; --line: #2c3650; --text: #eef2fa; --muted: #a8b3cc; --gold: #ffd54a; --accent: #ff2e63; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", Arial, sans-serif; font-size: 17px; line-height: 1.7; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 16px 60px; }
+  h1 { font-size: 32px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin: 14px 0; }
+  h2 { margin: 0 0 8px; font-size: 21px; }
+  .num { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); font-weight: 900; margin-left: 8px; }
+  code { background: #0c111c; padding: 2px 8px; border-radius: 6px; direction: ltr; display: inline-block; }
+  ol, ul { margin: 6px 0; padding-inline-start: 22px; }
+  .warn { border-color: #6b4a12; background: #2a2010; }
+  .muted { color: var(--muted); }
+  b.g { color: var(--gold); }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td:first-child { white-space: nowrap; padding-left: 14px; font-weight: 700; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🏔️ מירוץ ההר</h1>
+  <p class="sub">תחרות מתנות ללייב בטיקטוק. כל מטבע מקדם את הצופה צעד במעלה ההר, והראשון שמגיע לפסגה זוכה <b class="g">בשליש</b> מהמטבעות של הסיבוב.</p>
+
+  <section>
+    <h2><span class="num">1</span>הפעלה</h2>
+    <ol>
+      <li>מחלצים את קובץ ה-zip לתיקייה במחשב (קליק ימני ואז "חלץ הכל"). <b>לא להפעיל מתוך ה-zip.</b></li>
+      <li>לוחצים פעמיים על <code>START.bat</code>.</li>
+      <li>נפתח חלון שחור (לא סוגרים אותו!), ולוח הבקרה נפתח בדפדפן.</li>
+    </ol>
+    <p class="muted">לא צריך להתקין כלום, הכול כבר בפנים. אם Windows מציג אזהרה כחולה, לוחצים "מידע נוסף" ואז "הפעל בכל זאת".</p>
+  </section>
+
+  <section>
+    <h2><span class="num">2</span>בדיקה לפני הלייב</h2>
+    <ol>
+      <li>בלוח הבקרה לוחצים <b>▶ התחל סיבוב חדש</b>.</li>
+      <li>בחלק "בדיקה בלי לייב" לוחצים על כפתורי המתנות, או על "הדמיה של לייב עמוס".</li>
+      <li>בצד רואים תצוגה חיה של מה שהצופים יראו.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2><span class="num">3</span>הוספת המסך לשידור</h2>
+    <p>הכתובת של המסך: <code>http://localhost:8080/overlay</code></p>
+    <p><b>TikTok LIVE Studio:</b> Add source, ואז Link או Browser, מדביקים את הכתובת ומגדילים למסך מלא.</p>
+    <p><b>OBS:</b> בחלון Sources לוחצים +, בוחרים Browser, מדביקים את הכתובת, רוחב 1080 וגובה 1920, ומסמנים Control audio via OBS כדי שיהיו צלילים.</p>
+    <p class="muted">משדרים מהטלפון? המסך הזה עובד רק כשמשדרים מהמחשב.</p>
+  </section>
+
+  <section>
+    <h2><span class="num">4</span>בלייב</h2>
+    <ol>
+      <li>מתחילים את הלייב בטיקטוק.</li>
+      <li>בלוח הבקרה מכניסים את שם המשתמש שלך ולוחצים <b>התחבר</b>. כשזה מצליח רואים "🟢 מחובר ללייב".</li>
+      <li>לוחצים <b>▶ התחל סיבוב חדש</b>, ומעכשיו כל מתנה נספרת.</li>
+      <li>כשמישהו מגיע לפסגה, מוצג מסך הזוכה. הוא נשמר בחלק "זוכים ותשלומים", ושם מסמנים "שולם" אחרי שמעבירים לו את הכסף.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>✨ מה קורה על המסך</h2>
+    <table>
+      <tr><td>כל מתנה</td><td>הודעה עם שם השולח, הדמות קופצת ו-"+מטבעות" עולה ממנה</td></tr>
+      <tr><td>20 מטבעות ומעלה</td><td>פיצוץ של נצנוצים סביב הדמות</td></tr>
+      <tr><td>100 מטבעות ומעלה</td><td>באנר ענק באמצע המסך, המסך רועד וצליל חזק</td></tr>
+      <tr><td>מקום ראשון חדש</td><td>"X עקף את Y!" עם כתר</td></tr>
+      <tr><td>80% מהדרך</td><td>הדמות בוערת 🔥 ומופיעה הודעה "כמעט בפסגה!"</td></tr>
+      <tr><td>10 שניות אחרונות</td><td>ספירה לאחור ענקית (כשיש טיימר)</td></tr>
+      <tr><td>ניצחון</td><td>מסך זוכה עם קונפטי, מוזיקה והפרס</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>🛠️ אם משהו לא עובד</h2>
+    <ul>
+      <li><b>"לא מצאתי לייב פעיל":</b> צריך להיות בלייב לפני שמתחברים, ולבדוק שהשם נכון. התוכנה תנסה שוב לבד.</li>
+      <li><b>"יותר מדי ניסיונות":</b> מחכים כמה דקות, או יוצרים מפתח חינמי ב-eulerstream.com ומדביקים אותו ב"מתקדם" בלוח הבקרה.</li>
+      <li><b>המסך ב-OBS ריק:</b> בודקים שהחלון השחור פתוח, ושהכתובת נכונה.</li>
+      <li><b>הכתובת לא 8080:</b> אם הכתובת תפוסה התוכנה בוחרת לבד 8081 וכן הלאה. הכתובת הנכונה מופיעה בחלון השחור ובלוח הבקרה.</li>
+      <li><b>להתחיל מאפס:</b> סוגרים את התוכנה ומוחקים את התיקייה <code>app\data</code>.</li>
+    </ul>
+  </section>
+
+  <section class="warn">
+    <h2>⚠️ חשוב לדעת</h2>
+    <ul>
+      <li><b>מטבעות הם לא מה שאתה מקבל.</b> המספרים הם מה שהצופים שילמו, וטיקטוק מעבירה לך בערך חצי מזה, בצורת יהלומים. אם תבטיח שליש מהמטבעות, תשלם בפועל בערך שני שלישים ממה שנכנס לך. קבע מראש ממה מחושב הפרס, ותגיד את זה לצופים בבירור.</li>
+      <li><b>כללים וחוק:</b> הבטחת פרס כספי תמורת מתנות עלולה להיחשב הימור לפי הכללים של טיקטוק, ולפעמים גם לפי החוק. זה עלול לגרום לחסימת הלייב או החשבון. כדאי לבדוק את זה לפני שמשתמשים בתחרות.</li>
+      <li><b>החיבור לטיקטוק לא רשמי.</b> הוא עלול להפסיק לעבוד כשטיקטוק משנה משהו אצלם.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

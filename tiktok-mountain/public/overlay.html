@@ -6,98 +6,190 @@
 <title>מירוץ ההר</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Segoe UI", Arial, sans-serif; background: #0b1630; color: #fff; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Segoe UI", "Rubik", Arial, sans-serif; background: #0b1630; color: #fff; }
+  #stage { position: absolute; inset: 0; }
+  #stage.shake { animation: shake .5s; }
+  @keyframes shake { 0%,100%{transform:none} 20%{transform:translate(-1.2vh,.6vh)} 40%{transform:translate(1vh,-.8vh)} 60%{transform:translate(-.8vh,-.4vh)} 80%{transform:translate(.6vh,.6vh)} }
   svg.scene { position: absolute; inset: 0; width: 100%; height: 100%; }
-  #climbers { position: absolute; inset: 0; z-index: 1; }
-  .hud { z-index: 2; } .board, .toast { z-index: 3; } .win { z-index: 10; } canvas.confetti { z-index: 11; }
-  .hud { position: absolute; top: 2.5vh; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 1vh; pointer-events: none; }
-  .title { font-size: 5.2vh; font-weight: 900; letter-spacing: .02em; text-shadow: 0 .4vh 0 #0006, 0 0 3vh #4fc3ff88; }
-  .pills { display: flex; gap: 1.2vh; flex-wrap: wrap; justify-content: center; }
-  .pill { background: #000a; border: .25vh solid #ffffff33; border-radius: 99vh; padding: .8vh 2.2vh; font-size: 2.6vh; font-weight: 700; }
-  .pill b { color: #ffd54a; }
-  .prize { font-size: 3.6vh; border-color: #ffd54a; background: linear-gradient(90deg, #6b3d00cc, #a66a00cc); }
-  .status { font-size: 2.4vh; opacity: .9; background: #000a; padding: .6vh 2vh; border-radius: 1vh; }
+  .cloud { animation: drift linear infinite; }
+  @keyframes drift { from{transform:translateX(-400px)} to{transform:translateX(1400px)} }
+  .twinkle { animation: twinkle 3s ease-in-out infinite; }
+  @keyframes twinkle { 50%{opacity:.25} }
+  .flag { animation: wave 1.6s ease-in-out infinite; transform-origin: 0 0; }
+  @keyframes wave { 50%{transform:skewY(6deg) scaleX(.92)} }
 
-  .climber { position: absolute; transform: translate(-50%, -100%); transition: left 1.2s cubic-bezier(.3,1.4,.5,1), top 1.2s cubic-bezier(.3,1.4,.5,1); display: flex; flex-direction: column; align-items: center; pointer-events: none; }
-  .climber .av { width: 7vh; height: 7vh; border-radius: 50%; border: .5vh solid #fff; background: #555 center/cover; display: grid; place-items: center; font-weight: 900; font-size: 3.2vh; box-shadow: 0 .6vh 1.4vh #0008; }
+  canvas.fx { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+  #climbers { position: absolute; inset: 0; z-index: 1; }
+  .climber { position: absolute; transform: translate(-50%, -100%); transition: left 1.4s cubic-bezier(.3,1.3,.5,1), top 1.4s cubic-bezier(.3,1.3,.5,1); display: flex; flex-direction: column; align-items: center; }
+  .climber .av { width: 7vh; height: 7vh; border-radius: 50%; border: .5vh solid #fff; background: #555 center/cover; display: grid; place-items: center; font-weight: 900; font-size: 3.2vh; box-shadow: 0 .6vh 1.4vh #0008; transition: width .4s, height .4s; }
   .climber .tag { margin-top: .4vh; background: #000c; border-radius: .8vh; padding: .2vh 1vh; font-size: 1.9vh; font-weight: 700; white-space: nowrap; max-width: 22vh; overflow: hidden; text-overflow: ellipsis; }
   .climber .tag i { font-style: normal; color: #ffd54a; }
-  .climber.lead .av { border-color: #ffd54a; width: 8.5vh; height: 8.5vh; }
-  .climber.lead::before { content: "👑"; font-size: 4vh; position: absolute; top: -4.2vh; }
-  .climber.bump .av { animation: bump .6s; }
-  @keyframes bump { 0%{transform:scale(1)} 40%{transform:scale(1.4)} 100%{transform:scale(1)} }
+  .climber .crown { position: absolute; top: -4.4vh; font-size: 4vh; display: none; animation: bob 1.2s ease-in-out infinite; }
+  @keyframes bob { 50%{transform:translateY(-.6vh) rotate(-6deg)} }
+  .climber.lead { z-index: 200 !important; }
+  .climber.lead .av { border-color: #ffd54a; width: 8.8vh; height: 8.8vh; box-shadow: 0 0 2.4vh #ffd54aaa, 0 .6vh 1.4vh #0008; }
+  .climber.lead .crown { display: block; }
+  .climber.hot .av { animation: hot 1s ease-in-out infinite; }
+  @keyframes hot { 50%{box-shadow:0 0 3.5vh #ff5a1f, 0 0 1vh #ffd54a} }
+  .climber.bump .av { animation: bump .7s; }
+  @keyframes bump { 0%{transform:scale(1)} 35%{transform:scale(1.45)} 100%{transform:scale(1)} }
+  .plus { position: absolute; font-weight: 900; font-size: 3.2vh; color: #ffd54a; text-shadow: 0 .3vh 0 #000a; pointer-events: none; transform: translate(-50%, -100%); animation: rise 1.6s ease-out forwards; z-index: 6; white-space: nowrap; }
+  @keyframes rise { from{opacity:1; margin-top:0} to{opacity:0; margin-top:-9vh} }
 
-  .board { position: absolute; right: 2vh; bottom: 2vh; background: #000b; border-radius: 1.4vh; padding: 1vh 1.4vh; min-width: 22vh; font-size: 1.8vh; }
+  .hud { position: absolute; top: 2.2vh; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 1vh; pointer-events: none; z-index: 2; padding: 0 2vh; }
+  .title { font-size: 5vh; font-weight: 900; text-shadow: 0 .4vh 0 #0006, 0 0 3vh #4fc3ff88; text-align: center; line-height: 1.1; }
+  .pills { display: flex; gap: 1.2vh; flex-wrap: wrap; justify-content: center; }
+  .pill { background: #000a; border: .25vh solid #ffffff33; border-radius: 99vh; padding: .7vh 2.2vh; font-size: 2.5vh; font-weight: 700; white-space: nowrap; }
+  .pill b { color: #ffd54a; }
+  .prize { font-size: 3.5vh; border-color: #ffd54a; background: linear-gradient(90deg, #6b3d00dd, #a66a00dd); box-shadow: 0 0 2vh #ffd54a55; }
+  .prize.pulse { animation: pulse .6s; }
+  @keyframes pulse { 40%{transform:scale(1.12); box-shadow:0 0 4vh #ffd54a} }
+  .timer.low { border-color: #ff2e63; background: #6b0020cc; animation: pulse 1s infinite; }
+  .ticker { font-size: 2.3vh; background: #000a; padding: .6vh 2vh; border-radius: 1vh; transition: opacity .4s; text-align: center; }
+
+  .board { position: absolute; right: 2vh; bottom: 2vh; background: #000b; border-radius: 1.4vh; padding: 1vh 1.4vh; min-width: 22vh; font-size: 1.8vh; z-index: 3; }
   .board h3 { margin: 0 0 .5vh; font-size: 2vh; color: #ffd54a; }
   .board ol { margin: 0; padding-inline-start: 3vh; }
   .board li { margin: .3vh 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 26vh; }
   .board li span { color: #ffd54a; font-weight: 700; }
 
-  .toast { position: absolute; left: 50%; top: 27vh; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: .8vh; pointer-events: none; }
-  .toast div { background: linear-gradient(90deg, #ff2e63, #ff8a00); padding: 1.2vh 2.6vh; border-radius: 99vh; font-size: 2.2vh; font-weight: 800; display: flex; gap: 1vh; align-items: center; box-shadow: 0 .6vh 2vh #0008; animation: toast 3.2s forwards; white-space: nowrap; }
-  .toast img { height: 3.6vh; }
-  @keyframes toast { 0%{opacity:0; transform:translateY(-2vh) scale(.8)} 10%{opacity:1; transform:none} 80%{opacity:1} 100%{opacity:0; transform:translateY(-2vh)} }
+  .toasts { position: absolute; left: 50%; top: 27vh; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: .8vh; pointer-events: none; z-index: 3; }
+  .toasts div { background: linear-gradient(90deg, #ff2e63, #ff8a00); padding: 1vh 2.4vh; border-radius: 99vh; font-size: 2.2vh; font-weight: 800; display: flex; gap: 1vh; align-items: center; box-shadow: 0 .6vh 2vh #0008; animation: toast 3.4s forwards; white-space: nowrap; }
+  .toasts img { height: 3.4vh; }
+  @keyframes toast { 0%{opacity:0; transform:translateY(-2vh) scale(.8)} 10%{opacity:1; transform:none} 82%{opacity:1} 100%{opacity:0; transform:translateY(-2vh)} }
 
-  .win { position: absolute; inset: 0; display: none; place-items: center; background: radial-gradient(circle, #0009, #000d); }
-  .win.show { display: grid; animation: fade .6s; }
-  .win .card { max-width: 92vw; text-align: center; padding: 4vh 5vh; border-radius: 3vh; background: linear-gradient(160deg, #2b1a00, #6b4300); border: .5vh solid #ffd54a; box-shadow: 0 0 8vh #ffd54a88; animation: pop .8s cubic-bezier(.3,1.6,.5,1); }
-  .win .av { width: 18vh; height: 18vh; border-radius: 50%; margin: 0 auto 2vh; border: .8vh solid #ffd54a; background: #555 center/cover; display: grid; place-items: center; font-size: 8vh; font-weight: 900; }
-  .win h1 { margin: 0; font-size: 5vh; color: #ffd54a; }
-  .win h2 { margin: 1vh 0; font-size: 4.4vh; }
-  .win p { margin: .6vh 0; font-size: 3vh; }
+  .banner { position: absolute; left: 50%; top: 42vh; transform: translate(-50%, -50%); z-index: 7; pointer-events: none; text-align: center; display: none; }
+  .banner.show { display: block; animation: banner 3.4s forwards; }
+  .banner .box { background: linear-gradient(135deg, #7c4dff, #ff2e63 60%, #ffb400); padding: 2.2vh 4vh; border-radius: 3vh; border: .5vh solid #fff; box-shadow: 0 0 6vh #ff2e63aa; min-width: 40vh; max-width: 92vw; }
+  .banner .big { font-size: 9vh; line-height: 1; }
+  .banner img { height: 11vh; }
+  .banner h2 { margin: 1vh 0 .4vh; font-size: 4vh; }
+  .banner p { margin: 0; font-size: 3vh; font-weight: 800; color: #fff6c2; }
+  @keyframes banner { 0%{opacity:0; transform:translate(-50%,-50%) scale(.3) rotate(-8deg)} 12%{opacity:1; transform:translate(-50%,-50%) scale(1.08)} 20%{transform:translate(-50%,-50%) scale(1)} 85%{opacity:1} 100%{opacity:0; transform:translate(-50%,-60%) scale(.9)} }
+
+  .count { position: absolute; inset: 0; display: grid; place-items: center; font-size: 30vh; font-weight: 900; color: #fff; text-shadow: 0 0 6vh #ff2e63; z-index: 8; pointer-events: none; opacity: 0; }
+  .count.tick { animation: count 1s; }
+  @keyframes count { 0%{opacity:0; transform:scale(2)} 25%{opacity:.95; transform:scale(1)} 100%{opacity:0; transform:scale(.7)} }
+
+  .panel { position: absolute; inset: 0; display: none; place-items: center; z-index: 10; background: radial-gradient(circle, #0007, #000c); }
+  .panel.show { display: grid; animation: fade .6s; }
+  .card { text-align: center; padding: 4vh 4.5vh; border-radius: 3vh; max-width: 92vw; animation: pop .8s cubic-bezier(.3,1.6,.5,1); }
+  .card.gold { background: linear-gradient(160deg, #2b1a00, #6b4300); border: .5vh solid #ffd54a; box-shadow: 0 0 8vh #ffd54a88; }
+  .card.blue { background: linear-gradient(160deg, #0d1f45, #23407a); border: .5vh solid #7fc8ff; box-shadow: 0 0 6vh #4fc3ff66; }
+  .card .av { width: 18vh; height: 18vh; border-radius: 50%; margin: 0 auto 2vh; border: .8vh solid #ffd54a; background: #555 center/cover; display: grid; place-items: center; font-size: 8vh; font-weight: 900; }
+  .card h1 { margin: 0; font-size: 4.4vh; white-space: nowrap; color: #ffd54a; }
+  .card h2 { margin: 1vh 0; font-size: 4.4vh; }
+  .card p { margin: .8vh 0; font-size: 2.8vh; }
+  .card .money { white-space: nowrap; font-size: 5.2vh; font-weight: 900; color: #ffd54a; margin: 1vh 0; }
+  .rules { text-align: right; display: inline-block; font-size: 2.5vh; line-height: 1.7; margin-top: 1vh; }
   @keyframes fade { from{opacity:0} }
   @keyframes pop { from{transform:scale(.3); opacity:0} }
-  canvas.confetti { position: absolute; inset: 0; pointer-events: none; }
 </style>
 </head>
 <body>
+<div id="stage">
 <svg class="scene" viewBox="0 -350 1000 1950" preserveAspectRatio="xMidYMid slice" id="scene">
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1630"/><stop offset=".55" stop-color="#2a4a8a"/><stop offset="1" stop-color="#f0a46b"/></linearGradient>
-    <linearGradient id="rock" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6f7f99"/><stop offset="1" stop-color="#2f3a52"/></linearGradient>
-    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b5486"/><stop offset="1" stop-color="#22335a"/></linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#070f24"/><stop offset=".5" stop-color="#22407e"/><stop offset=".85" stop-color="#d9826b"/><stop offset="1" stop-color="#f6b26b"/></linearGradient>
+    <linearGradient id="rockL" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4b5a78"/><stop offset="1" stop-color="#6f80a0"/></linearGradient>
+    <linearGradient id="rockR" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3a4762"/><stop offset="1" stop-color="#262f45"/></linearGradient>
+    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34508a"/><stop offset="1" stop-color="#1c2b4f"/></linearGradient>
+    <linearGradient id="far2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a6ea8"/><stop offset="1" stop-color="#3a4c80"/></linearGradient>
+    <radialGradient id="moonGlow"><stop offset="0" stop-color="#fff6d8" stop-opacity=".55"/><stop offset="1" stop-color="#fff6d8" stop-opacity="0"/></radialGradient>
+    <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d7a4a"/><stop offset="1" stop-color="#14402a"/></linearGradient>
   </defs>
   <rect y="-350" width="1000" height="1950" fill="url(#sky)"/>
-  <g fill="#fff" opacity=".8" id="stars"></g>
-  <path d="M-50 1600 L180 900 L330 1150 L470 820 L640 1120 L820 880 L1050 1600Z" fill="url(#far)" opacity=".7"/>
-  <path d="M60 1600 L500 260 L940 1600Z" fill="url(#rock)"/>
-  <path d="M500 260 L420 500 L470 470 L500 520 L540 465 L585 505 Z" fill="#f4f8ff"/>
-  <path d="M500 260 L585 505 L640 680 L560 560 Z" fill="#00000022"/>
+  <g id="stars" fill="#fff"></g>
+  <circle cx="800" cy="-150" r="160" fill="url(#moonGlow)"/>
+  <circle cx="800" cy="-150" r="55" fill="#fff6d8"/>
+  <circle cx="780" cy="-165" r="10" fill="#e8dcb8"/><circle cx="820" cy="-130" r="7" fill="#e8dcb8"/>
+
+  <path d="M-80 1600 L120 980 L240 1120 L360 900 L520 1150 L700 880 L860 1080 L1080 820 L1080 1600Z" fill="url(#far2)" opacity=".55"/>
+  <path d="M-80 1600 L80 1120 L230 1300 L420 1050 L600 1300 L800 1060 L1080 1300 L1080 1600Z" fill="url(#far)" opacity=".8"/>
+
+  <g class="cloud" style="animation-duration:70s"><ellipse cx="0" cy="120" rx="120" ry="34" fill="#fff" opacity=".18"/><ellipse cx="60" cy="100" rx="80" ry="30" fill="#fff" opacity=".18"/></g>
+  <g class="cloud" style="animation-duration:95s;animation-delay:-40s"><ellipse cx="0" cy="430" rx="150" ry="36" fill="#fff" opacity=".14"/><ellipse cx="-70" cy="410" rx="80" ry="28" fill="#fff" opacity=".14"/></g>
+
+  <!-- main mountain: lit side and shadow side -->
+  <path d="M40 1600 L500 250 L500 1600Z" fill="url(#rockL)"/>
+  <path d="M500 250 L960 1600 L500 1600Z" fill="url(#rockR)"/>
+  <path d="M500 250 L455 420 L520 700 L470 980 L540 1300 L500 1600" fill="none" stroke="#00000022" stroke-width="14"/>
+  <path d="M500 250 L410 520 L455 495 L480 545 L520 485 L560 540 L600 500 Z" fill="#f4f8ff"/>
+  <path d="M500 250 L600 500 L560 540 L540 470 Z" fill="#c9d6ee"/>
+  <path d="M230 1050 L280 1010 L300 1060Z M700 1150 L740 1110 L770 1170Z" fill="#00000022"/>
+
   <path id="trail" d="" fill="none" stroke="#ffe7a8" stroke-width="10" stroke-dasharray="4 22" stroke-linecap="round" opacity=".85"/>
-  <g transform="translate(500 262)"><line x1="0" y1="0" x2="0" y2="-120" stroke="#ddd" stroke-width="6"/><path d="M0 -120 L90 -95 L0 -70Z" fill="#ff2e63"/><text x="0" y="-135" font-size="38" text-anchor="middle" fill="#fff" font-weight="900">🏁</text></g>
-  <path d="M-50 1600 L-50 1470 Q250 1420 500 1480 T1050 1450 L1050 1600Z" fill="#1f5a3a"/>
+  <g id="marks"></g>
+
+  <g transform="translate(500 252)">
+    <line x1="0" y1="0" x2="0" y2="-125" stroke="#e8e8e8" stroke-width="7"/>
+    <path class="flag" d="M3 -125 L95 -100 L3 -75Z" fill="#ff2e63"/>
+    <circle cx="0" cy="-128" r="8" fill="#ffd54a"/>
+  </g>
+
+  <path d="M-80 1600 L-80 1470 Q250 1415 500 1478 T1080 1440 L1080 1600Z" fill="url(#grass)"/>
+  <g id="trees" fill="#0f3a24"></g>
 </svg>
 
 <div id="climbers"></div>
 
 <div class="hud">
-  <div class="title">🏔️ מירוץ ההר</div>
-  <div class="pills">
-    <div class="pill prize">💰 פרס לזוכה: <b id="prize">0</b> מטבעות</div>
-  </div>
+  <div class="title" id="title">🏔️ מירוץ ההר</div>
+  <div class="pills"><div class="pill prize" id="prizePill">💰 פרס לזוכה: <b id="prize">0</b> מטבעות</div></div>
   <div class="pills">
     <div class="pill">🎯 לפסגה: <b id="goal">0</b> מטבעות</div>
-    <div class="pill" id="timerPill" style="display:none">⏱️ <b id="timer">0:00</b></div>
+    <div class="pill timer" id="timerPill" style="display:none">⏱️ <b id="timer">0:00</b></div>
   </div>
-  <div class="status" id="status"></div>
+  <div class="ticker" id="ticker"></div>
 </div>
 
 <div class="board"><h3>🏆 הכי גבוהים</h3><ol id="board"></ol></div>
-<div class="toast" id="toasts"></div>
+<div class="toasts" id="toasts"></div>
+<div class="banner" id="banner"><div class="box" id="bannerBox"></div></div>
+<div class="count" id="count"></div>
 
-<div class="win" id="win"><div class="card">
-  <div class="av" id="winAv"></div>
-  <h1>🎉 הגיע לפסגה! 🎉</h1>
-  <h2 id="winName"></h2>
-  <p>זוכה בשליש מהלייב</p>
-  <p>💰 <b id="winPrize"></b> מטבעות</p>
+<div class="panel" id="waiting"><div class="card blue">
+  <h1 style="color:#9fdcff">🏔️ <span id="waitTitle"></span></h1>
+  <h2>מתחילים עוד רגע!</h2>
+  <div class="rules">
+    🎁 שולחים מתנה ומתחילים לטפס<br>
+    🪙 כל מטבע = צעד אחד למעלה<br>
+    🏁 <b id="waitGoal"></b> מטבעות = פסגה<br>
+    💰 הראשון בפסגה זוכה <b id="waitShare"></b>
+  </div>
 </div></div>
-<canvas class="confetti" id="confetti"></canvas>
+
+<div class="panel" id="win"><div class="card gold">
+  <div class="av" id="winAv"></div>
+  <h1 id="winHead">🎉 הגיע לפסגה! 🎉</h1>
+  <h2 id="winName"></h2>
+  <p id="winShare"></p>
+  <div class="money">💰 <span id="winPrize"></span> מטבעות</div>
+  <p style="opacity:.8">מבין <span id="winTotal"></span> מטבעות שנשלחו בסיבוב</p>
+</div></div>
+</div>
+<canvas class="fx" id="fx"></canvas>
 
 <script>
-// ----- trail up the mountain (viewBox coordinates) -----
-const TRAIL = [[130,1490],[510,1370],[190,1190],[700,1010],[330,840],[620,680],[430,530],[500,300]];
-document.getElementById('trail').setAttribute('d', 'M' + TRAIL.map(p => p.join(' ')).join(' L'));
+// ---------- helpers ----------
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = n => Math.round(n).toLocaleString('he-IL');
+const COLORS = ['#ff2e63','#08d9d6','#ffb400','#7c4dff','#00c853','#ff6d00','#2979ff','#e040fb'];
+const colorFor = id => COLORS[[...String(id)].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+function shareWords(p) {
+  const pct = Math.round(p * 10000) / 100;
+  return ({ 33.33: 'בשליש', 50: 'בחצי', 25: 'ברבע', 100: 'בכל' })[pct] || `ב-${pct}%`;
+}
+function setAvatar(el, c) {
+  el.style.backgroundColor = colorFor(c.id);
+  if (c.avatar) { el.style.backgroundImage = `url("${String(c.avatar).replace(/["\\]/g, '')}")`; el.textContent = ''; }
+  else { el.style.backgroundImage = ''; el.textContent = [...(c.name || '?').trim()][0]?.toUpperCase() || '?'; }
+}
+
+// ---------- scenery ----------
+const TRAIL = [[210,1490],[510,1370],[190,1190],[700,1010],[330,840],[620,680],[430,530],[500,300]];
+$('trail').setAttribute('d', 'M' + TRAIL.map(p => p.join(' ')).join(' L'));
 const segLen = TRAIL.slice(1).map((p, i) => Math.hypot(p[0] - TRAIL[i][0], p[1] - TRAIL[i][1]));
 const totalLen = segLen.reduce((a, b) => a + b, 0);
 function pointAt(f) {
@@ -108,138 +200,284 @@ function pointAt(f) {
   }
   return TRAIL[TRAIL.length - 1];
 }
-// stars
-const stars = document.getElementById('stars');
-for (let i = 0; i < 70; i++) { const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); c.setAttribute('cx', Math.random()*1000); c.setAttribute('cy', Math.random()*1000-350); c.setAttribute('r', Math.random()*2.2+.4); stars.appendChild(c); }
-
-// Converts a viewBox point to screen pixels (the SVG uses "slice", so it may be cropped)
+const NS = 'http://www.w3.org/2000/svg';
+for (let i = 0; i < 90; i++) {
+  const c = document.createElementNS(NS, 'circle');
+  c.setAttribute('cx', Math.random() * 1000); c.setAttribute('cy', Math.random() * 950 - 350); c.setAttribute('r', Math.random() * 2.2 + .4);
+  if (i % 3 === 0) { c.classList.add('twinkle'); c.style.animationDelay = (-Math.random() * 3) + 's'; }
+  $('stars').appendChild(c);
+}
+for (let i = 0; i < 16; i++) {
+  const x = (i * 71 + 20) % 1060 - 30, y = 1490 + (i % 4) * 22, h = 50 + (i % 3) * 18;
+  const t = document.createElementNS(NS, 'path');
+  t.setAttribute('d', `M${x} ${y} L${x + h * .32} ${y - h} L${x + h * .64} ${y}Z`);
+  $('trees').appendChild(t);
+}
+let marksFor = null;
+function drawMarks(summit) {
+  if (marksFor === summit) return;
+  marksFor = summit;
+  $('marks').innerHTML = [.25, .5, .75].map(f => {
+    const [x, y] = pointAt(f);
+    return `<g transform="translate(${x} ${y})"><rect x="-42" y="-62" width="84" height="34" rx="8" fill="#5a3a1a" stroke="#2b1a0a" stroke-width="3"/><line x1="0" y1="-28" x2="0" y2="0" stroke="#2b1a0a" stroke-width="5"/><text y="-38" text-anchor="middle" font-size="22" font-weight="800" fill="#ffe7a8">${fmt(summit * f)}</text></g>`;
+  }).join('');
+}
 function toScreen([x, y]) {
-  const svg = document.getElementById('scene');
-  const pt = svg.createSVGPoint(); pt.x = x; pt.y = y;
-  const p = pt.matrixTransform(svg.getScreenCTM());
-  return [p.x, p.y];
+  const svg = $('scene'), pt = svg.createSVGPoint(); pt.x = x; pt.y = y;
+  const p = pt.matrixTransform(svg.getScreenCTM()); return [p.x, p.y];
 }
 
-const COLORS = ['#ff2e63','#08d9d6','#ffb400','#7c4dff','#00c853','#ff6d00','#2979ff','#e040fb'];
-const colorFor = id => COLORS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function avatarHtml(el, c) {
-  el.style.backgroundColor = colorFor(c.id);
-  if (c.avatar) { el.style.backgroundImage = `url("${c.avatar.replace(/"/g, '')}")`; el.textContent = ''; }
-  else { el.style.backgroundImage = ''; el.textContent = (c.name || '?').trim().charAt(0).toUpperCase(); }
+// ---------- particles (confetti, sparkles, hearts, snow) ----------
+const cv = $('fx'), ctx = cv.getContext('2d');
+let parts = [];
+function resize() { cv.width = innerWidth; cv.height = innerHeight; }
+resize();
+function burst(x, y, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = 2 + Math.random() * 6;
+    parts.push({ kind: 'spark', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 3, life: 60 + Math.random() * 40, size: 3 + Math.random() * 5, c: COLORS[i % COLORS.length] });
+  }
 }
+function hearts(x, y, n) { for (let i = 0; i < n; i++) parts.push({ kind: 'heart', x: x + (Math.random() - .5) * 40, y, vx: (Math.random() - .5) * 1.5, vy: -2 - Math.random() * 2, life: 70 + Math.random() * 30, size: 18 + Math.random() * 14 }); }
+let confettiUntil = 0;
+function confetti(ms = 7000) { confettiUntil = Date.now() + ms; }
+(function frame() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (Date.now() < confettiUntil) for (let i = 0; i < 4; i++) parts.push({ kind: 'confetti', x: Math.random() * cv.width, y: -10, vx: (Math.random() - .5) * 2, vy: 2 + Math.random() * 3, life: 400, size: 7 + Math.random() * 7, c: COLORS[Math.floor(Math.random() * COLORS.length)], r: Math.random() * 6 });
+  if (Math.random() < .25) parts.push({ kind: 'snow', x: Math.random() * cv.width, y: -5, vx: (Math.random() - .5) * .6, vy: .6 + Math.random() * .9, life: 1500, size: 1 + Math.random() * 2.2 });
+  parts = parts.filter(p => p.life > 0 && p.y < cv.height + 30);
+  for (const p of parts) {
+    p.life--; p.x += p.vx; p.y += p.vy;
+    if (p.kind === 'spark') { p.vy += .15; ctx.globalAlpha = Math.min(1, p.life / 40); ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 7); ctx.fill(); }
+    else if (p.kind === 'heart') { ctx.globalAlpha = Math.min(1, p.life / 40); ctx.font = `${p.size}px serif`; ctx.fillText('❤️', p.x, p.y); }
+    else if (p.kind === 'confetti') { p.r += .12; p.x += Math.sin(p.y / 30); ctx.globalAlpha = 1; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c; ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2); ctx.restore(); }
+    else { ctx.globalAlpha = .7; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 7); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+  requestAnimationFrame(frame);
+})();
 
-let state = null, clockOffset = 0;
-const MAX_ON_MOUNTAIN = 10;
+// ---------- sounds (made in the browser, no files) ----------
+let audio;
+const PREVIEW = new URLSearchParams(location.search).has('preview'); // the small preview in the control panel stays silent
+function tone(freq, start, dur, type = 'triangle', vol = .14) {
+  if (PREVIEW || (state && !state.game.settings.sound)) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), v = audio.createGain();
+    o.type = type; o.frequency.value = freq; o.connect(v); v.connect(audio.destination);
+    const t = audio.currentTime + start;
+    v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t + dur);
+    o.start(t); o.stop(t + dur + .05);
+  } catch {}
+}
+const sfx = {
+  small: () => [880, 1175].forEach((f, i) => tone(f, i * .07, .25)),
+  medium: () => [660, 880, 1100, 1320].forEach((f, i) => tone(f, i * .07, .3)),
+  big: () => { [196, 262, 330, 392, 523, 659, 784].forEach((f, i) => tone(f, i * .06, .5, 'sawtooth', .07)); tone(98, 0, 1, 'sine', .25); },
+  lead: () => [523, 784, 1047].forEach((f, i) => tone(f, i * .1, .35, 'square', .06)),
+  tick: () => tone(1000, 0, .12, 'square', .08),
+  win: () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, i * .17, .45, 'square', .07)),
+};
+
+// ---------- drawing the game ----------
+let state = null, clockOffset = 0, lastRound = null, lastLeader = null, lastPrize = 0, lastCountShown = null;
+const hotAnnounced = new Set();
 const nodes = new Map();
+const MAX_ON_MOUNTAIN = 10;
 
 function render() {
   if (!state) return;
-  const g = state.game;
-  document.getElementById('prize').textContent = g.prize.toLocaleString();
-  document.getElementById('goal').textContent = g.settings.summitCoins.toLocaleString();
-  document.getElementById('status').textContent =
-    g.status === 'waiting' ? 'הסיבוב עוד לא התחיל' :
-    g.status === 'finished' ? (g.winner ? `🏆 ${g.winner.name} ניצח!` : 'הסיבוב נגמר') :
-    '🎁 שלחו מתנה כדי לטפס! כל מטבע = צעד למעלה';
+  const g = state.game, s = g.settings;
+  if (g.round !== lastRound) { lastRound = g.round; lastLeader = null; hotAnnounced.clear(); for (const el of nodes.values()) el.remove(); nodes.clear(); }
+  $('title').textContent = '🏔️ ' + s.title;
+  document.title = s.title;
+  $('goal').textContent = fmt(s.summitCoins);
+  if (g.prize !== lastPrize) {
+    animateNumber($('prize'), lastPrize, g.prize);
+    if (g.prize > lastPrize) { const p = $('prizePill'); p.classList.remove('pulse'); void p.offsetWidth; p.classList.add('pulse'); }
+    lastPrize = g.prize;
+  } else $('prize').textContent = fmt(g.prize);
+  drawMarks(s.summitCoins);
+
+  $('waitTitle').textContent = s.title;
+  $('waitGoal').textContent = fmt(s.summitCoins);
+  $('waitShare').textContent = shareWords(s.prizeShare) + ' מהמטבעות';
+  $('waiting').classList.toggle('show', g.status === 'waiting' || (g.status === 'finished' && !g.winner));
 
   const top = g.ranking.slice(0, MAX_ON_MOUNTAIN);
-  const layer = document.getElementById('climbers');
   const keep = new Set(top.map(c => c.id));
   for (const [id, el] of nodes) if (!keep.has(id)) { el.remove(); nodes.delete(id); }
-
-  // climbers close to each other get pushed sideways so they don't cover each other
   const placed = [];
   top.forEach((c, i) => {
     let el = nodes.get(c.id);
     if (!el) {
       el = document.createElement('div'); el.className = 'climber';
-      el.innerHTML = '<div class="av"></div><div class="tag"></div>';
-      layer.appendChild(el); nodes.set(c.id, el);
+      el.innerHTML = '<div class="crown">👑</div><div class="av"></div><div class="tag"></div>';
+      const [sx, sy] = toScreen(pointAt(0)); el.style.left = sx + 'px'; el.style.top = sy + 'px';
+      $('climbers').appendChild(el); nodes.set(c.id, el); void el.offsetWidth;
     }
-    avatarHtml(el.querySelector('.av'), c);
-    el.querySelector('.tag').innerHTML = `<bdi>${esc(c.name)}</bdi> <i>${c.coins.toLocaleString()}</i>`;
+    setAvatar(el.querySelector('.av'), c);
+    const f = c.coins / s.summitCoins, hot = f >= .8 && g.status === 'running';
+    el.querySelector('.tag').innerHTML = `${hot ? '🔥 ' : ''}<bdi>${esc(c.name)}</bdi> <i>${fmt(c.coins)}</i>`;
     el.classList.toggle('lead', i === 0);
-    const f = c.coins / g.settings.summitCoins;
+    el.classList.toggle('hot', hot);
     let [x, y] = toScreen(pointAt(f));
-    const near = placed.filter(p => Math.hypot(p[0] - x, p[1] - y) < innerHeight * 0.085).length;
-    if (near) x += (near % 2 ? 1 : -1) * Math.ceil(near / 2) * innerHeight * 0.095;
+    // climbers at the same height step aside so nobody is hidden
+    const gap = innerHeight * .088, baseX = x;
+    const board = $('board').getBoundingClientRect();
+    const baseY = y;
+    const inBounds = (cx, cy) => cx > gap * .6 && cx < innerWidth - gap * .6 &&
+      !(cx > board.left - gap * .6 && cy > board.top - gap * .2); // keep clear of the leaderboard
+    const free = (cx, cy) => inBounds(cx, cy) && !placed.some(p => Math.abs(p[0] - cx) < gap && Math.abs(p[1] - cy) < gap * 1.15);
+    // distance to the nearest climber already placed (bigger is better)
+    const room = (cx, cy) => Math.min(Infinity, ...placed.map(p => Math.max(Math.abs(p[0] - cx), Math.abs(p[1] - cy) / 1.15)));
+    let found = false, best = null;
+    for (const row of [0, -1]) { // first try sideways, then a small step up
+      for (let k = 0; k < 12 && !found; k++) {
+        const cx = baseX + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * gap, cy = baseY + row * gap * 1.2;
+        if (free(cx, cy)) { x = cx; y = cy; found = true; }
+        else if (inBounds(cx, cy)) { const r = room(cx, cy) - Math.abs(row) * gap * .3; if (!best || r > best[2]) best = [cx, cy, r]; }
+      }
+    }
+    if (!found && best) { x = best[0]; y = best[1]; }
     placed.push([x, y]);
-    el.style.left = x + 'px'; el.style.top = y + 'px';
-    el.style.zIndex = 100 - i;
+    el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.zIndex = 100 - i;
   });
 
-  document.getElementById('board').innerHTML = g.ranking.slice(0, 3).map(c =>
-    `<li><bdi>${esc(c.name)}</bdi> - <span>${Math.min(100, Math.floor(c.coins / g.settings.summitCoins * 100))}%</span></li>`).join('') || '<li style="list-style:none;opacity:.7">עוד אין מטפסים</li>';
+  $('board').innerHTML = g.ranking.slice(0, 3).map(c =>
+    `<li><bdi>${esc(c.name)}</bdi> - <span>${Math.min(100, Math.floor(c.coins / s.summitCoins * 100))}%</span></li>`).join('') || '<li style="list-style:none;opacity:.7">עוד אין מטפסים</li>';
 
-  const win = document.getElementById('win');
+  // a new leader on top, and climbers close to the summit
+  if (g.status === 'running') {
+    const leader = g.ranking[0];
+    if (leader && lastLeader && leader.id !== lastLeader.id) {
+      showBanner(`<div class="big">👑</div><h2><bdi>${esc(leader.name)}</bdi> עקף את <bdi>${esc(lastLeader.name)}</bdi>!</h2><p>ועלה למקום הראשון</p>`);
+      sfx.lead();
+    }
+    if (leader) lastLeader = { id: leader.id, name: leader.name };
+    for (const c of g.ranking.slice(0, 3)) {
+      if (c.coins / s.summitCoins >= .8 && !hotAnnounced.has(c.id)) {
+        hotAnnounced.add(c.id);
+        setTimeout(() => { if (state.game.status === 'running') showBanner(`<div class="big">🔥</div><h2><bdi>${esc(c.name)}</bdi> כמעט בפסגה!</h2><p>נשארו רק ${fmt(s.summitCoins - c.coins)} מטבעות</p>`); }, 3500);
+      }
+    }
+  }
+
+  const win = $('win');
   if (g.status === 'finished' && g.winner) {
     if (!win.classList.contains('show')) {
-      avatarHtml(document.getElementById('winAv'), g.winner);
-      document.getElementById('winName').textContent = g.winner.name;
-      document.getElementById('winPrize').textContent = g.winner.prize.toLocaleString();
-      win.classList.add('show'); confetti(); fanfare();
+      setAvatar($('winAv'), g.winner);
+      $('winHead').textContent = g.winner.coins >= s.summitCoins ? '🎉 הגיע לפסגה! 🎉' : '⏱️ הזמן נגמר! 🎉';
+      $('winName').textContent = g.winner.name;
+      $('winShare').textContent = `זוכה ${shareWords(s.prizeShare)} מהמטבעות`;
+      $('winPrize').textContent = fmt(g.winner.prize);
+      $('winTotal').textContent = fmt(g.winner.totalCoins);
+      $('banner').classList.remove('show');
+      win.classList.add('show'); confetti(); sfx.win();
     }
-  } else win.classList.remove('show');
+  } else { win.classList.remove('show'); confettiUntil = 0; }
   tickTimer();
 }
 
-function tickTimer() {
-  const g = state?.game, pill = document.getElementById('timerPill');
-  if (!g || g.status !== 'running' || !g.endsAt) { pill.style.display = 'none'; return; }
-  const left = Math.max(0, Math.round((g.endsAt - (Date.now() + clockOffset)) / 1000));
-  pill.style.display = '';
-  document.getElementById('timer').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+function animateNumber(el, from, to) {
+  const start = performance.now(), dur = 900;
+  (function step(t) {
+    const k = Math.min(1, (t - start) / dur);
+    el.textContent = fmt(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(step);
+  })(start);
 }
-setInterval(tickTimer, 500);
-addEventListener('resize', render);
+
+function tickTimer() {
+  const g = state?.game, pill = $('timerPill');
+  if (!g || g.status !== 'running' || !g.endsAt) { pill.style.display = 'none'; return; }
+  const left = Math.max(0, Math.ceil((g.endsAt - (Date.now() + clockOffset)) / 1000));
+  pill.style.display = '';
+  pill.classList.toggle('low', left <= 30);
+  $('timer').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  if (left <= 10 && left > 0 && lastCountShown !== left) {
+    lastCountShown = left;
+    const c = $('count'); c.textContent = left; c.classList.remove('tick'); void c.offsetWidth; c.classList.add('tick'); sfx.tick();
+  }
+}
+setInterval(tickTimer, 200);
+
+const TIPS = [
+  () => '🎁 שלחו מתנה כדי להצטרף למירוץ!',
+  () => '🪙 כל מטבע = צעד אחד למעלה',
+  () => `💰 הראשון בפסגה זוכה ${shareWords(state.game.settings.prizeShare)} מהמטבעות`,
+  () => { const l = state.game.ranking[0]; return l ? `👑 מוביל: ${l.name}, נשארו לו ${fmt(Math.max(0, state.game.settings.summitCoins - l.coins))} מטבעות` : '🏔️ מי יהיה הראשון לטפס?'; },
+];
+let tip = 0;
+function showTip() {
+  if (!state) return;
+  const g = state.game, t = $('ticker');
+  const text = g.status === 'running' ? TIPS[tip++ % TIPS.length]() : g.status === 'finished' ? (g.winner ? `🏆 ${g.winner.name} ניצח!` : 'הסיבוב נגמר') : 'הסיבוב עוד לא התחיל';
+  t.style.opacity = 0; setTimeout(() => { t.textContent = text; t.style.opacity = 1; }, 400);
+}
+setInterval(showTip, 5000);
+
+// banners wait in line so one never covers another
+const bannerQueue = [];
+let bannerBusy = false;
+function showBanner(html) {
+  bannerQueue.push({ html, at: Date.now() });
+  if (!bannerBusy) nextBanner();
+}
+function nextBanner() {
+  // a banner that waited too long is old news, skip it
+  while (bannerQueue.length && Date.now() - bannerQueue[0].at > 4000) bannerQueue.shift();
+  const item = bannerQueue.shift(), b = $('banner');
+  if (!item || $('win').classList.contains('show')) { bannerBusy = false; bannerQueue.length = 0; return; }
+  bannerBusy = true;
+  $('bannerBox').innerHTML = item.html;
+  b.classList.remove('show'); void b.offsetWidth; b.classList.add('show');
+  setTimeout(nextBanner, 2600);
+}
 
 function showGift(gift) {
+  const img = gift.image ? `<img src="${esc(gift.image)}" alt="">` : '🎁';
+  const times = gift.count > 1 ? ' x' + gift.count : '';
   const box = document.createElement('div');
-  box.innerHTML = `${gift.image ? `<img src="${esc(gift.image)}" alt="">` : '🎁'} <bdi>${esc(gift.name)}</bdi> שלח ${esc(gift.giftName)} ⬆️ +${gift.coins.toLocaleString()}`;
-  const list = document.getElementById('toasts');
-  list.prepend(box); while (list.children.length > 3) list.lastChild.remove();
-  setTimeout(() => box.remove(), 3300);
-  const el = nodes.get(gift.userId);
-  if (el) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
-  chime(gift.coins);
+  box.innerHTML = `${img} <bdi>${esc(gift.name)}</bdi> שלח ${esc(gift.giftName)}${times} ⬆️ +${fmt(gift.coins)}`;
+  const list = $('toasts'); list.prepend(box); while (list.children.length > 3) list.lastChild.remove();
+  setTimeout(() => box.remove(), 3500);
+
+  // effect at the climber, once it has moved
+  setTimeout(() => {
+    const el = nodes.get(gift.userId); if (!el) return;
+    el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top;
+    const plus = document.createElement('div'); plus.className = 'plus'; plus.textContent = '+' + fmt(gift.coins);
+    plus.style.left = x + 'px'; plus.style.top = y + 'px'; $('stage').appendChild(plus); setTimeout(() => plus.remove(), 1700);
+    if (gift.coins >= 20) burst(x, y + r.height / 2, Math.min(80, 20 + gift.coins / 5)); else hearts(x, y, 3);
+  }, 900);
+
+  if (gift.coins >= 100 && !(state && state.game.status === 'finished')) {
+    showBanner(`${gift.image ? `<img src="${esc(gift.image)}" alt="">` : '<div class="big">🎁</div>'}<h2><bdi>${esc(gift.name)}</bdi> שלח ${esc(gift.giftName)}${times}!</h2><p>⬆️ +${fmt(gift.coins)} צעדים למעלה</p>`);
+    const st = $('stage'); st.classList.remove('shake'); void st.offsetWidth; st.classList.add('shake');
+    burst(innerWidth / 2, innerHeight * .42, 120);
+    sfx.big();
+  } else if (gift.coins >= 20) sfx.medium();
+  else sfx.small();
 }
 
-// ----- sounds (no files needed) -----
-let audio;
-function tone(freq, start, dur, type = 'triangle', vol = .15) {
-  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-  const o = audio.createOscillator(), v = audio.createGain();
-  o.type = type; o.frequency.value = freq; o.connect(v); v.connect(audio.destination);
-  const t = audio.currentTime + start;
-  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t + dur);
-  o.start(t); o.stop(t + dur);
-}
-function chime(coins) { try { const n = coins >= 100 ? 4 : coins >= 10 ? 3 : 2; for (let i = 0; i < n; i++) tone(660 * Math.pow(1.26, i), i * .08, .3); } catch {} }
-function fanfare() { try { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, i * .16, .4, 'square', .08)); } catch {} }
+addEventListener('resize', () => { resize(); render(); });
 
-// ----- confetti -----
-function confetti() {
-  const cv = document.getElementById('confetti'), ctx = cv.getContext('2d');
-  cv.width = innerWidth; cv.height = innerHeight;
-  const parts = Array.from({ length: 220 }, () => ({ x: Math.random() * cv.width, y: -Math.random() * cv.height, s: 6 + Math.random() * 8, v: 2 + Math.random() * 4, r: Math.random() * 6, c: COLORS[Math.floor(Math.random() * COLORS.length)] }));
-  const end = Date.now() + 6000;
-  (function frame() {
-    ctx.clearRect(0, 0, cv.width, cv.height);
-    for (const p of parts) { p.y += p.v; p.x += Math.sin(p.y / 30) * 1.5; p.r += .1; if (p.y > cv.height && Date.now() < end) p.y = -10;
-      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore(); }
-    const stillWinning = document.getElementById('win').classList.contains('show');
-    if (stillWinning && Date.now() < end + 3000) requestAnimationFrame(frame); else ctx.clearRect(0, 0, cv.width, cv.height);
-  })();
-}
-
-// ----- connection to the server -----
+// ---------- connection to the program ----------
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
+  let pendingGift = null;
   ws.onmessage = e => {
     const msg = JSON.parse(e.data);
-    if (msg.type === 'state') { state = msg; clockOffset = msg.now - Date.now(); render(); }
-    else if (msg.type === 'gift') showGift(msg.gift);
+    if (msg.type === 'gift') pendingGift = msg.gift; // the new state comes right after it
+    else if (msg.type === 'state') {
+      state = msg; clockOffset = msg.now - Date.now();
+      if (pendingGift) { showGift(pendingGift); pendingGift = null; } // its banner goes before an "overtook" banner
+      render();
+      if (!$('ticker').textContent) showTip();
+    }
   };
   ws.onclose = () => setTimeout(connect, 2000);
 }

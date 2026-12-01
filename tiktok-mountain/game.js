@@ -9,11 +9,15 @@ export const DEFAULT_SETTINGS = {
   summitCoins: 1000, // coins a single viewer needs to reach the top
   roundSeconds: 0, // 0 = no timer, the round ends only when someone reaches the top
   prizeShare: 1 / 3, // part of the round's coins that goes to the winner
+  title: 'מירוץ ההר', // shown at the top of the stream screen
+  sound: true, // play sounds on the stream screen
 };
 
 export function createGame(settings = {}) {
   return {
     settings: { ...DEFAULT_SETTINGS, ...settings },
+    round: 0, // counts rounds, so screens know when a new one starts
+    giftCount: 0,
     status: 'waiting', // waiting | running | finished
     climbers: {}, // userId -> { id, name, avatar, coins }
     totalCoins: 0,
@@ -26,6 +30,8 @@ export function createGame(settings = {}) {
 
 export function startRound(game, now = Date.now()) {
   game.status = 'running';
+  game.round = (game.round || 0) + 1;
+  game.giftCount = 0;
   game.climbers = {};
   game.totalCoins = 0;
   game.winner = null;
@@ -40,6 +46,8 @@ export function updateSettings(game, changes) {
   if (Number.isFinite(changes.summitCoins) && changes.summitCoins >= 1) s.summitCoins = Math.floor(changes.summitCoins);
   if (Number.isFinite(changes.roundSeconds) && changes.roundSeconds >= 0) s.roundSeconds = Math.floor(changes.roundSeconds);
   if (Number.isFinite(changes.prizeShare) && changes.prizeShare > 0 && changes.prizeShare <= 1) s.prizeShare = changes.prizeShare;
+  if (typeof changes.title === 'string') s.title = changes.title.trim().slice(0, 40) || DEFAULT_SETTINGS.title;
+  if (typeof changes.sound === 'boolean') s.sound = changes.sound;
   return game;
 }
 
@@ -66,6 +74,8 @@ export function addGift(game, gift, now = Date.now()) {
   if (gift.name) climber.name = gift.name;
   if (gift.avatar) climber.avatar = gift.avatar;
   climber.coins += coins;
+  climber.gifts = (climber.gifts || 0) + 1;
+  game.giftCount = (game.giftCount || 0) + 1;
   climber.reachedAt = now; // ties go to whoever got there first
   game.totalCoins += coins;
   game.lastGift = { userId: gift.userId, name: climber.name, giftName: gift.giftName || '', coins, image: gift.image || '', at: now };

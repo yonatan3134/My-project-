@@ -8,158 +8,250 @@
   :root { --bg: #0f1420; --card: #1a2133; --line: #2c3650; --text: #eef2fa; --muted: #9aa6c0; --accent: #ff2e63; --gold: #ffd54a; --ok: #2ecc71; --warn: #f39c12; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", Arial, sans-serif; font-size: 16px; }
-  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
-  h1 { grid-column: 1 / -1; margin: 0; font-size: 26px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; max-width: 1240px; margin: 0 auto; padding: 18px 16px 0; }
+  header h1 { margin: 0; font-size: 26px; }
+  .layout { max-width: 1240px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } .preview { position: static !important; } }
+  .cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
   section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
   section.wide { grid-column: 1 / -1; }
   h2 { margin: 0 0 12px; font-size: 18px; }
   label { display: block; color: var(--muted); font-size: 14px; margin: 10px 0 4px; }
-  input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0c111c; color: var(--text); font-size: 16px; }
+  input[type=text], input[type=number], input[type=password] { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0c111c; color: var(--text); font-size: 16px; }
+  input:focus { outline: 2px solid #7fc8ff; outline-offset: 1px; }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--text); margin-top: 12px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-  button { padding: 10px 16px; border-radius: 10px; border: 0; background: #2f3a55; color: var(--text); font-size: 15px; font-weight: 700; cursor: pointer; }
+  button { padding: 10px 16px; border-radius: 10px; border: 0; background: #2f3a55; color: var(--text); font-size: 15px; font-weight: 700; cursor: pointer; font-family: inherit; }
   button:hover { filter: brightness(1.15); }
+  button:disabled { opacity: .5; cursor: default; filter: none; }
   button.primary { background: var(--accent); }
-  button.go { background: var(--ok); color: #062b14; }
-  .badge { display: inline-block; padding: 4px 10px; border-radius: 99px; font-size: 14px; font-weight: 700; background: #2f3a55; }
+  button.go { background: var(--ok); color: #062b14; font-size: 17px; padding: 12px 20px; }
+  button.small { padding: 6px 10px; font-size: 13px; }
+  .badge { display: inline-block; padding: 5px 12px; border-radius: 99px; font-size: 14px; font-weight: 700; background: #2f3a55; }
   .badge.connected { background: var(--ok); color: #062b14; }
   .badge.connecting, .badge.error { background: var(--warn); color: #2b1a00; }
-  .big { font-size: 34px; font-weight: 900; color: var(--gold); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0 4px; }
+  .stat { background: #0c111c; border-radius: 10px; padding: 10px; text-align: center; }
+  .stat b { display: block; font-size: 26px; color: var(--gold); }
+  .stat span { color: var(--muted); font-size: 13px; }
   .muted { color: var(--muted); font-size: 14px; }
   table { width: 100%; border-collapse: collapse; font-size: 15px; }
-  td, th { padding: 7px 4px; border-bottom: 1px solid var(--line); text-align: right; }
+  td, th { padding: 8px 4px; border-bottom: 1px solid var(--line); text-align: right; }
   th { color: var(--muted); font-weight: 600; }
   .bar { height: 8px; background: #0c111c; border-radius: 99px; overflow: hidden; min-width: 60px; }
-  .bar div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); }
+  .bar div { height: 100%; background: linear-gradient(270deg, var(--accent), var(--gold)); margin-right: 0; }
+  .paid { color: var(--ok); }
   a { color: #7fc8ff; }
-  code { background: #0c111c; padding: 2px 6px; border-radius: 6px; direction: ltr; display: inline-block; }
+  code { background: #0c111c; padding: 3px 8px; border-radius: 6px; direction: ltr; display: inline-block; }
+  details summary { cursor: pointer; color: var(--muted); margin-top: 12px; }
   .warnbox { border-color: #6b4a12; background: #2a2010; }
+  .preview { position: sticky; top: 16px; }
+  .frame { width: 100%; aspect-ratio: 9 / 16; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: #000; position: relative; }
+  .frame iframe { position: absolute; top: 0; left: 0; width: 1080px; height: 1920px; border: 0; transform-origin: 0 0; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #2f3a55; padding: 10px 18px; border-radius: 10px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .steps { margin: 0; padding-inline-start: 20px; line-height: 1.8; }
 </style>
 </head>
 <body>
-<main>
-  <h1>🏔️ מירוץ ההר: לוח בקרה</h1>
+<header>
+  <h1>🏔️ <span id="hTitle">מירוץ ההר</span>: לוח בקרה</h1>
+  <span class="badge" id="live">...</span>
+</header>
+<div class="layout">
+<div class="cards">
 
   <section>
     <h2>1. חיבור ללייב</h2>
     <label for="user">שם המשתמש שלך בטיקטוק</label>
-    <input id="user" placeholder="@username" dir="ltr">
+    <input id="user" type="text" placeholder="@username" dir="ltr" autocomplete="off">
     <div class="row">
       <button class="primary" onclick="send({action:'connect', username: $('user').value})">התחבר</button>
       <button onclick="send({action:'disconnect'})">התנתק</button>
     </div>
-    <p>מצב: <span class="badge" id="live">...</span></p>
-    <p class="muted">צריך להיות בלייב כדי להתחבר. אם עוד לא התחלת, התוכנה תנסה שוב כל 20 שניות.</p>
+    <p class="muted" id="liveText"></p>
+    <p class="muted">צריך להיות בלייב כדי להתחבר. אם עוד לא התחלת, התוכנה תנסה שוב לבד.</p>
+    <details>
+      <summary>מתקדם: מפתח Euler (לא חובה)</summary>
+      <p class="muted">אם החיבור נכשל הרבה עם "יותר מדי ניסיונות", אפשר ליצור מפתח חינמי באתר eulerstream.com ולהדביק אותו כאן. המפתח נשמר רק במחשב שלך.</p>
+      <input id="apikey" type="password" dir="ltr" placeholder="euler_...">
+      <div class="row"><button class="small" onclick="send({action:'api-key', key: $('apikey').value}); $('apikey').value=''; toast('המפתח נשמר')">שמור מפתח</button>
+      <button class="small" onclick="send({action:'api-key', key: ''}); toast('המפתח נמחק')">מחק מפתח</button></div>
+      <p class="muted" id="keyState"></p>
+    </details>
   </section>
 
   <section>
-    <h2>2. הגדרות הסיבוב</h2>
+    <h2>2. הסיבוב</h2>
+    <p>מצב: <b id="roundStatus"></b> <span id="timeLeft" class="muted"></span></p>
+    <div class="stats">
+      <div class="stat"><b id="total">0</b><span>מטבעות בסיבוב</span></div>
+      <div class="stat"><b id="prize">0</b><span>הפרס לזוכה</span></div>
+      <div class="stat"><b id="players">0</b><span>מטפסים</span></div>
+    </div>
+    <div class="row">
+      <button class="go" onclick="startRound()">▶ התחל סיבוב חדש</button>
+      <button id="stopBtn" onclick="if(confirm('לסיים את הסיבוב עכשיו? מי שהכי גבוה ינצח.')) send({action:'stop'})">⏹ סיים עכשיו</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. הגדרות</h2>
+    <label for="title">שם התחרות (מופיע למעלה במסך)</label>
+    <input id="title" type="text" maxlength="40">
     <label for="summit">כמה מטבעות צריך כדי להגיע לפסגה</label>
     <input id="summit" type="number" min="1">
     <label for="minutes">טיימר בדקות (0 = בלי טיימר, מנצח רק מי שמגיע לפסגה)</label>
-    <input id="minutes" type="number" min="0" step="1">
-    <label for="share">החלק של הזוכה מהמתנות (באחוזים)</label>
+    <input id="minutes" type="number" min="0" step="0.5">
+    <label for="share">החלק של הזוכה מהמטבעות, באחוזים (33.33 = שליש)</label>
     <input id="share" type="number" min="1" max="100" step="0.01">
-    <div class="row"><button onclick="saveSettings()">שמור הגדרות</button></div>
-  </section>
-
-  <section>
-    <h2>3. הסיבוב</h2>
-    <p>מצב: <b id="roundStatus"></b> <span id="timeLeft" class="muted"></span></p>
-    <div class="muted">מטבעות בסיבוב</div>
-    <div class="big" id="total">0</div>
-    <div class="muted">הפרס לזוכה כרגע</div>
-    <div class="big" id="prize">0</div>
-    <div class="row">
-      <button class="go" onclick="if(confirmStart()) send({action:'start'})">▶ התחל סיבוב חדש</button>
-      <button onclick="if(confirm('לסיים עכשיו? מי שהכי גבוה ינצח.')) send({action:'stop'})">⏹ סיים עכשיו</button>
-    </div>
+    <label class="check"><input id="sound" type="checkbox"> צלילים במסך השידור</label>
+    <div class="row"><button onclick="saveSettings()">💾 שמור הגדרות</button></div>
+    <p class="muted">שינוי של הטיימר נכנס לתוקף בסיבוב הבא.</p>
   </section>
 
   <section>
     <h2>🧪 בדיקה בלי לייב</h2>
-    <p class="muted">מדמה מתנות כדי לראות איך זה נראה על המסך.</p>
-    <label for="tname">שם הצופה</label>
-    <input id="tname" value="דני">
+    <p class="muted">מדמה מתנות כדי לראות איך הכול נראה. קודם צריך להתחיל סיבוב.</p>
+    <label for="tname">שם הצופה (ריק = צופה אקראי)</label>
+    <input id="tname" type="text" placeholder="למשל: דני">
     <div class="row">
       <button onclick="test(1,'ורד')">🌹 1</button>
-      <button onclick="test(10,'פרח')">💐 10</button>
+      <button onclick="test(5,'פרח')">💐 5</button>
+      <button onclick="test(30,'משקפי שמש')">🕶️ 30</button>
       <button onclick="test(100,'כתר')">👑 100</button>
       <button onclick="test(500,'אריה')">🦁 500</button>
     </div>
+    <div class="row"><button onclick="rush()">🌪️ הדמיה של לייב עמוס (20 מתנות)</button></div>
   </section>
 
   <section class="wide">
     <h2>🧗 המטפסים</h2>
-    <table><thead><tr><th>#</th><th>צופה</th><th>מטבעות</th><th>התקדמות</th></tr></thead><tbody id="rank"></tbody></table>
+    <table><thead><tr><th>#</th><th>צופה</th><th>מתנות</th><th>מטבעות</th><th>התקדמות</th></tr></thead><tbody id="rank"></tbody></table>
   </section>
 
   <section class="wide">
-    <h2>🏆 זוכים קודמים</h2>
-    <table><thead><tr><th>מתי</th><th>זוכה</th><th>מטבעות בסיבוב</th><th>פרס</th></tr></thead><tbody id="winners"></tbody></table>
+    <h2>🏆 זוכים ותשלומים</h2>
+    <p>עוד לא שולם: <b id="unpaid" style="color:var(--gold)">0</b> מטבעות</p>
+    <table><thead><tr><th>מתי</th><th>זוכה</th><th>מטבעות בסיבוב</th><th>פרס</th><th>שולם?</th></tr></thead><tbody id="winners"></tbody></table>
+    <div class="row"><button class="small" onclick="if(confirm('למחוק את כל רשימת הזוכים?')) send({action:'clear-winners'})">🗑️ נקה רשימה</button></div>
     <p class="muted">הרשימה נשמרת גם בקובץ <code>data/winners.json</code>.</p>
   </section>
 
   <section class="wide">
-    <h2>📺 הוספה למסך השידור</h2>
-    <p>ב-OBS או ב-TikTok LIVE Studio מוסיפים מקור מסוג <b>Browser / דפדפן</b> עם הכתובת:</p>
-    <p><code id="overlayUrl"></code> <a id="overlayLink" target="_blank">פתח בחלון חדש</a></p>
-    <p class="muted">מומלץ לשדר אנכי, בגודל 1080 על 1920. כדי שיהיו צלילים, ב-OBS מסמנים "Control audio via OBS".</p>
+    <h2>📺 איך מוסיפים את המסך לשידור</h2>
+    <p>הכתובת של מסך השידור: <code id="overlayUrl"></code> <button class="small" onclick="copyUrl()">📋 העתק</button> <a id="overlayLink" target="_blank">פתח</a></p>
+    <b>TikTok LIVE Studio</b>
+    <ol class="steps">
+      <li>לוחצים על "Add source" (הוספת מקור) ובוחרים <b>Link</b> או <b>Browser</b>.</li>
+      <li>מדביקים את הכתובת למעלה.</li>
+      <li>מגדילים את המקור כך שימלא את כל המסך.</li>
+    </ol>
+    <b>OBS</b>
+    <ol class="steps">
+      <li>בחלון Sources לוחצים <b>+</b> ובוחרים <b>Browser</b>.</li>
+      <li>מדביקים את הכתובת בשדה URL, וקובעים רוחב 1080 וגובה 1920.</li>
+      <li>כדי שיהיו צלילים, מסמנים <b>Control audio via OBS</b>.</li>
+    </ol>
   </section>
 
   <section class="wide warnbox">
-    <h2>⚠️ שים לב</h2>
-    <p class="muted">המטבעות שמוצגים הם מה שהצופים שילמו. אתה מקבל מטיקטוק פחות מזה (בערך חצי, בצורת יהלומים). קבע מראש אם השליש מחושב מהמטבעות או ממה שבאמת נכנס לך, ותגיד את זה לצופים בבירור.
-    בנוסף, הבטחת פרס כספי תמורת מתנות עלולה להיחשב הימור לפי הכללים של טיקטוק, ולפעמים גם לפי החוק. כדאי לבדוק את זה לפני שמשתמשים בתחרות.</p>
+    <h2>⚠️ חשוב לדעת</h2>
+    <p class="muted"><b>מטבעות הם לא מה שאתה מקבל.</b> המספרים כאן הם מה שהצופים שילמו. טיקטוק מעבירה לך בערך חצי מזה, בצורת יהלומים. אם תבטיח שליש מהמטבעות, תשלם בפועל בערך שני שלישים ממה שנכנס לך. קבע מראש ממה מחושב הפרס, ותגיד את זה לצופים בבירור.</p>
+    <p class="muted"><b>כללים וחוק:</b> הבטחת פרס כספי תמורת מתנות עלולה להיחשב הימור לפי הכללים של טיקטוק, ולפעמים גם לפי החוק. זה עלול לגרום לחסימת הלייב או החשבון. כדאי לבדוק את זה לפני שמשתמשים בתחרות.</p>
   </section>
-</main>
+</div>
+
+<aside class="preview">
+  <section>
+    <h2>👀 תצוגה חיה של המסך</h2>
+    <div class="frame" id="frame"><iframe id="pv" title="תצוגה של מסך השידור"></iframe></div>
+    <p class="muted">זה בדיוק מה שהצופים יראו.</p>
+  </section>
+</aside>
+</div>
+<div class="toast" id="toast"></div>
 
 <script>
 const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = n => Math.round(n).toLocaleString('he-IL');
 let ws, state, clockOffset = 0, filled = false;
-function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); else alert('אין חיבור לתוכנה. ודא שהיא פועלת.'); }
-function test(coins, giftName) { send({ action: 'test-gift', name: $('tname').value || 'צופה', coins, giftName }); }
-function saveSettings() {
-  send({ action: 'settings', summitCoins: +$('summit').value, roundSeconds: Math.round(+$('minutes').value * 60), prizeShare: +$('share').value / 100 });
-}
-function confirmStart() { return state?.game.status !== 'running' || confirm('יש סיבוב פעיל. להתחיל חדש? ההתקדמות של הסיבוב הנוכחי תימחק.'); }
 
-const url = `${location.protocol}//${location.host}/overlay`;
-$('overlayUrl').textContent = url; $('overlayLink').href = url;
+function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); else toast('אין חיבור לתוכנה. ודא שהחלון השחור פתוח.'); }
+function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+const NAMES = ['דני', 'Maya_22', 'יוסי', 'Noa', 'אבי', 'Lior', 'שירה', 'Tom', 'רוני', 'Eden'];
+function test(coins, giftName) {
+  if (state?.game.status !== 'running') return toast('קודם צריך להתחיל סיבוב');
+  send({ action: 'test-gift', name: $('tname').value.trim() || NAMES[Math.floor(Math.random() * NAMES.length)], coins, giftName });
+}
+function rush() {
+  if (state?.game.status !== 'running') return toast('קודם צריך להתחיל סיבוב');
+  const gifts = [[1, 'ורד'], [1, 'ורד'], [5, 'פרח'], [10, 'לב'], [30, 'משקפי שמש'], [100, 'כתר']];
+  for (let i = 0; i < 20; i++) setTimeout(() => {
+    const [c, n] = gifts[Math.floor(Math.random() * gifts.length)];
+    send({ action: 'test-gift', name: NAMES[Math.floor(Math.random() * 6)], coins: c * (1 + Math.floor(Math.random() * 3)), giftName: n });
+  }, i * 600);
+}
+function saveSettings() {
+  send({ action: 'settings', title: $('title').value, summitCoins: +$('summit').value, roundSeconds: Math.round(+$('minutes').value * 60), prizeShare: +$('share').value / 100, sound: $('sound').checked });
+  toast('ההגדרות נשמרו ✓');
+}
+function startRound() {
+  if (state?.game.status === 'running' && !confirm('יש סיבוב פעיל. להתחיל חדש? ההתקדמות של הסיבוב הנוכחי תימחק.')) return;
+  send({ action: 'start' });
+}
+function copyUrl() { navigator.clipboard?.writeText(overlayUrl).then(() => toast('הכתובת הועתקה ✓'), () => toast(overlayUrl)); }
+
+const overlayUrl = `${location.protocol}//${location.host}/overlay`;
+$('overlayUrl').textContent = overlayUrl; $('overlayLink').href = overlayUrl;
+$('pv').src = '/overlay?preview=1';
+function fitPreview() { const f = $('frame'); $('pv').style.transform = `scale(${f.clientWidth / 1080})`; }
+addEventListener('resize', fitPreview); fitPreview();
 
 function render() {
-  const g = state.game;
+  const g = state.game, s = g.settings;
   if (!filled) {
     $('user').value = state.username || '';
-    $('summit').value = g.settings.summitCoins;
-    $('minutes').value = g.settings.roundSeconds / 60;
-    $('share').value = +(g.settings.prizeShare * 100).toFixed(2);
+    $('title').value = s.title;
+    $('summit').value = s.summitCoins;
+    $('minutes').value = s.roundSeconds / 60;
+    $('share').value = +(s.prizeShare * 100).toFixed(2);
+    $('sound').checked = s.sound;
     filled = true;
   }
-  const live = $('live'); live.textContent = state.live.message; live.className = 'badge ' + state.live.status;
+  $('hTitle').textContent = s.title;
+  const live = $('live'); live.textContent = { connected: '🟢 מחובר ללייב', connecting: '🟡 מתחבר...', error: '🟠 לא מחובר', offline: '⚪ לא מחובר' }[state.live.status]; live.className = 'badge ' + state.live.status;
+  $('liveText').textContent = state.live.message;
+  $('keyState').textContent = state.hasApiKey ? '✓ יש מפתח שמור' : 'אין מפתח שמור';
   $('roundStatus').textContent = { waiting: 'ממתין להתחלה', running: '🟢 פעיל', finished: g.winner ? `🏁 נגמר, ${g.winner.name} ניצח` : '🏁 נגמר' }[g.status];
-  $('total').textContent = g.totalCoins.toLocaleString();
-  $('prize').textContent = g.prize.toLocaleString();
+  $('stopBtn').disabled = g.status !== 'running';
+  $('total').textContent = fmt(g.totalCoins);
+  $('prize').textContent = fmt(g.prize);
+  $('players').textContent = fmt(g.ranking.length);
   $('rank').innerHTML = g.ranking.map((c, i) => {
-    const pct = Math.min(100, Math.floor(c.coins / g.settings.summitCoins * 100));
-    return `<tr><td>${i + 1}</td><td>${esc(c.name)}</td><td>${c.coins.toLocaleString()}</td><td><div class="bar"><div style="width:${pct}%"></div></div> ${pct}%</td></tr>`;
-  }).join('') || '<tr><td colspan="4" class="muted">עוד אין מטפסים</td></tr>';
+    const pct = Math.min(100, Math.floor(c.coins / s.summitCoins * 100));
+    return `<tr><td>${i + 1}</td><td><bdi>${esc(c.name)}</bdi></td><td>${fmt(c.gifts || 0)}</td><td>${fmt(c.coins)}</td><td><div class="bar"><div style="width:${pct}%"></div></div> ${pct}%</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted">עוד אין מטפסים</td></tr>';
+  $('unpaid').textContent = fmt(state.unpaid);
   $('winners').innerHTML = state.winners.map(w =>
-    `<tr><td>${new Date(w.at).toLocaleString('he-IL')}</td><td>${esc(w.name)}</td><td>${w.totalCoins.toLocaleString()}</td><td><b>${w.prize.toLocaleString()}</b></td></tr>`
-  ).join('') || '<tr><td colspan="4" class="muted">עוד אין זוכים</td></tr>';
+    `<tr><td>${new Date(w.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</td><td><bdi>${esc(w.name)}</bdi></td><td>${fmt(w.totalCoins)}</td><td><b>${fmt(w.prize)}</b></td>
+     <td><label class="check" style="margin:0"><input type="checkbox" ${w.paid ? 'checked' : ''} onchange="send({action:'mark-paid', at:${Number(w.at)}, paid:this.checked})"> <span class="${w.paid ? 'paid' : ''}">${w.paid ? 'שולם ✓' : 'לא'}</span></label></td></tr>`
+  ).join('') || '<tr><td colspan="5" class="muted">עוד אין זוכים</td></tr>';
   tick();
 }
 function tick() {
   const g = state?.game;
   $('timeLeft').textContent = g && g.status === 'running' && g.endsAt
-    ? (s => `(נשארו ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')})`)(Math.max(0, Math.round((g.endsAt - (Date.now() + clockOffset)) / 1000))) : '';
+    ? (s => `(נשארו ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')})`)(Math.max(0, Math.ceil((g.endsAt - (Date.now() + clockOffset)) / 1000))) : '';
 }
 setInterval(tick, 500);
 
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === 'state') { state = m; clockOffset = m.now - Date.now(); render(); } };
-  ws.onclose = () => { $('live').textContent = 'אין חיבור לתוכנה'; $('live').className = 'badge error'; setTimeout(connect, 2000); };
+  ws.onclose = () => { $('live').textContent = '🔴 התוכנה לא פועלת'; $('live').className = 'badge error'; setTimeout(connect, 2000); };
 }
 connect();
 </script>
