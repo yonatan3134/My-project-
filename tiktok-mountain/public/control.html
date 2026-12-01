@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מירוץ ההר: לוח בקרה</title>
+<style>
+  :root { --bg: #0f1420; --card: #1a2133; --line: #2c3650; --text: #eef2fa; --muted: #9aa6c0; --accent: #ff2e63; --gold: #ffd54a; --ok: #2ecc71; --warn: #f39c12; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", Arial, sans-serif; font-size: 16px; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  h1 { grid-column: 1 / -1; margin: 0; font-size: 26px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { margin: 0 0 12px; font-size: 18px; }
+  label { display: block; color: var(--muted); font-size: 14px; margin: 10px 0 4px; }
+  input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0c111c; color: var(--text); font-size: 16px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  button { padding: 10px 16px; border-radius: 10px; border: 0; background: #2f3a55; color: var(--text); font-size: 15px; font-weight: 700; cursor: pointer; }
+  button:hover { filter: brightness(1.15); }
+  button.primary { background: var(--accent); }
+  button.go { background: var(--ok); color: #062b14; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 99px; font-size: 14px; font-weight: 700; background: #2f3a55; }
+  .badge.connected { background: var(--ok); color: #062b14; }
+  .badge.connecting, .badge.error { background: var(--warn); color: #2b1a00; }
+  .big { font-size: 34px; font-weight: 900; color: var(--gold); }
+  .muted { color: var(--muted); font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  td, th { padding: 7px 4px; border-bottom: 1px solid var(--line); text-align: right; }
+  th { color: var(--muted); font-weight: 600; }
+  .bar { height: 8px; background: #0c111c; border-radius: 99px; overflow: hidden; min-width: 60px; }
+  .bar div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); }
+  a { color: #7fc8ff; }
+  code { background: #0c111c; padding: 2px 6px; border-radius: 6px; direction: ltr; display: inline-block; }
+  .warnbox { border-color: #6b4a12; background: #2a2010; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🏔️ מירוץ ההר: לוח בקרה</h1>
+
+  <section>
+    <h2>1. חיבור ללייב</h2>
+    <label for="user">שם המשתמש שלך בטיקטוק</label>
+    <input id="user" placeholder="@username" dir="ltr">
+    <div class="row">
+      <button class="primary" onclick="send({action:'connect', username: $('user').value})">התחבר</button>
+      <button onclick="send({action:'disconnect'})">התנתק</button>
+    </div>
+    <p>מצב: <span class="badge" id="live">...</span></p>
+    <p class="muted">צריך להיות בלייב כדי להתחבר. אם עוד לא התחלת, התוכנה תנסה שוב כל 20 שניות.</p>
+  </section>
+
+  <section>
+    <h2>2. הגדרות הסיבוב</h2>
+    <label for="summit">כמה מטבעות צריך כדי להגיע לפסגה</label>
+    <input id="summit" type="number" min="1">
+    <label for="minutes">טיימר בדקות (0 = בלי טיימר, מנצח רק מי שמגיע לפסגה)</label>
+    <input id="minutes" type="number" min="0" step="1">
+    <label for="share">החלק של הזוכה מהמתנות (באחוזים)</label>
+    <input id="share" type="number" min="1" max="100" step="0.01">
+    <div class="row"><button onclick="saveSettings()">שמור הגדרות</button></div>
+  </section>
+
+  <section>
+    <h2>3. הסיבוב</h2>
+    <p>מצב: <b id="roundStatus"></b> <span id="timeLeft" class="muted"></span></p>
+    <div class="muted">מטבעות בסיבוב</div>
+    <div class="big" id="total">0</div>
+    <div class="muted">הפרס לזוכה כרגע</div>
+    <div class="big" id="prize">0</div>
+    <div class="row">
+      <button class="go" onclick="if(confirmStart()) send({action:'start'})">▶ התחל סיבוב חדש</button>
+      <button onclick="if(confirm('לסיים עכשיו? מי שהכי גבוה ינצח.')) send({action:'stop'})">⏹ סיים עכשיו</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>🧪 בדיקה בלי לייב</h2>
+    <p class="muted">מדמה מתנות כדי לראות איך זה נראה על המסך.</p>
+    <label for="tname">שם הצופה</label>
+    <input id="tname" value="דני">
+    <div class="row">
+      <button onclick="test(1,'ורד')">🌹 1</button>
+      <button onclick="test(10,'פרח')">💐 10</button>
+      <button onclick="test(100,'כתר')">👑 100</button>
+      <button onclick="test(500,'אריה')">🦁 500</button>
+    </div>
+  </section>
+
+  <section class="wide">
+    <h2>🧗 המטפסים</h2>
+    <table><thead><tr><th>#</th><th>צופה</th><th>מטבעות</th><th>התקדמות</th></tr></thead><tbody id="rank"></tbody></table>
+  </section>
+
+  <section class="wide">
+    <h2>🏆 זוכים קודמים</h2>
+    <table><thead><tr><th>מתי</th><th>זוכה</th><th>מטבעות בסיבוב</th><th>פרס</th></tr></thead><tbody id="winners"></tbody></table>
+    <p class="muted">הרשימה נשמרת גם בקובץ <code>data/winners.json</code>.</p>
+  </section>
+
+  <section class="wide">
+    <h2>📺 הוספה למסך השידור</h2>
+    <p>ב-OBS או ב-TikTok LIVE Studio מוסיפים מקור מסוג <b>Browser / דפדפן</b> עם הכתובת:</p>
+    <p><code id="overlayUrl"></code> <a id="overlayLink" target="_blank">פתח בחלון חדש</a></p>
+    <p class="muted">מומלץ לשדר אנכי, בגודל 1080 על 1920. כדי שיהיו צלילים, ב-OBS מסמנים "Control audio via OBS".</p>
+  </section>
+
+  <section class="wide warnbox">
+    <h2>⚠️ שים לב</h2>
+    <p class="muted">המטבעות שמוצגים הם מה שהצופים שילמו. אתה מקבל מטיקטוק פחות מזה (בערך חצי, בצורת יהלומים). קבע מראש אם השליש מחושב מהמטבעות או ממה שבאמת נכנס לך, ותגיד את זה לצופים בבירור.
+    בנוסף, הבטחת פרס כספי תמורת מתנות עלולה להיחשב הימור לפי הכללים של טיקטוק, ולפעמים גם לפי החוק. כדאי לבדוק את זה לפני שמשתמשים בתחרות.</p>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ws, state, clockOffset = 0, filled = false;
+function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); else alert('אין חיבור לתוכנה. ודא שהיא פועלת.'); }
+function test(coins, giftName) { send({ action: 'test-gift', name: $('tname').value || 'צופה', coins, giftName }); }
+function saveSettings() {
+  send({ action: 'settings', summitCoins: +$('summit').value, roundSeconds: Math.round(+$('minutes').value * 60), prizeShare: +$('share').value / 100 });
+}
+function confirmStart() { return state?.game.status !== 'running' || confirm('יש סיבוב פעיל. להתחיל חדש? ההתקדמות של הסיבוב הנוכחי תימחק.'); }
+
+const url = `${location.protocol}//${location.host}/overlay`;
+$('overlayUrl').textContent = url; $('overlayLink').href = url;
+
+function render() {
+  const g = state.game;
+  if (!filled) {
+    $('user').value = state.username || '';
+    $('summit').value = g.settings.summitCoins;
+    $('minutes').value = g.settings.roundSeconds / 60;
+    $('share').value = +(g.settings.prizeShare * 100).toFixed(2);
+    filled = true;
+  }
+  const live = $('live'); live.textContent = state.live.message; live.className = 'badge ' + state.live.status;
+  $('roundStatus').textContent = { waiting: 'ממתין להתחלה', running: '🟢 פעיל', finished: g.winner ? `🏁 נגמר, ${g.winner.name} ניצח` : '🏁 נגמר' }[g.status];
+  $('total').textContent = g.totalCoins.toLocaleString();
+  $('prize').textContent = g.prize.toLocaleString();
+  $('rank').innerHTML = g.ranking.map((c, i) => {
+    const pct = Math.min(100, Math.floor(c.coins / g.settings.summitCoins * 100));
+    return `<tr><td>${i + 1}</td><td>${esc(c.name)}</td><td>${c.coins.toLocaleString()}</td><td><div class="bar"><div style="width:${pct}%"></div></div> ${pct}%</td></tr>`;
+  }).join('') || '<tr><td colspan="4" class="muted">עוד אין מטפסים</td></tr>';
+  $('winners').innerHTML = state.winners.map(w =>
+    `<tr><td>${new Date(w.at).toLocaleString('he-IL')}</td><td>${esc(w.name)}</td><td>${w.totalCoins.toLocaleString()}</td><td><b>${w.prize.toLocaleString()}</b></td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">עוד אין זוכים</td></tr>';
+  tick();
+}
+function tick() {
+  const g = state?.game;
+  $('timeLeft').textContent = g && g.status === 'running' && g.endsAt
+    ? (s => `(נשארו ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')})`)(Math.max(0, Math.round((g.endsAt - (Date.now() + clockOffset)) / 1000))) : '';
+}
+setInterval(tick, 500);
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === 'state') { state = m; clockOffset = m.now - Date.now(); render(); } };
+  ws.onclose = () => { $('live').textContent = 'אין חיבור לתוכנה'; $('live').className = 'badge error'; setTimeout(connect, 2000); };
+}
+connect();
+</script>
+</body>
+</html>

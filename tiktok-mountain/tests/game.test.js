@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createGame, startRound, addGift, checkTimer, prizeCoins, ranking } from '../game.js';
+
+test('gifts before the round starts are not counted', () => {
+  const g = createGame();
+  assert.equal(addGift(g, { userId: 'a', coins: 5 }).counted, false);
+  assert.equal(g.totalCoins, 0);
+});
+
+test('first to reach the summit wins a third of all coins', () => {
+  const g = startRound(createGame({ summitCoins: 100 }));
+  addGift(g, { userId: 'a', name: 'A', coins: 60 });
+  addGift(g, { userId: 'b', name: 'B', coins: 90 });
+  const r = addGift(g, { userId: 'a', name: 'A', coins: 50 });
+  assert.equal(r.won, true);
+  assert.equal(g.status, 'finished');
+  assert.equal(g.winner.name, 'A');
+  assert.equal(g.winner.totalCoins, 200);
+  assert.equal(g.winner.prize, 66);
+  assert.equal(addGift(g, { userId: 'b', coins: 50 }).counted, false);
+});
+
+test('when the timer ends, the highest climber wins', () => {
+  const g = startRound(createGame({ summitCoins: 1000, roundSeconds: 60 }), 0);
+  addGift(g, { userId: 'a', name: 'A', coins: 30 }, 1000);
+  addGift(g, { userId: 'b', name: 'B', coins: 40 }, 2000);
+  assert.equal(checkTimer(g, 59_000), false);
+  assert.equal(checkTimer(g, 60_000), true);
+  assert.equal(g.winner.name, 'B');
+  assert.equal(g.winner.prize, 23);
+});
+
+test('ties go to whoever got there first', () => {
+  const g = startRound(createGame(), 0);
+  addGift(g, { userId: 'a', coins: 10 }, 1);
+  addGift(g, { userId: 'b', coins: 10 }, 2);
+  assert.equal(ranking(g)[0].id, 'a');
+  assert.equal(prizeCoins(g), 6);
+});

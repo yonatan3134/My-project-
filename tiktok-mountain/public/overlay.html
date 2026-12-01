@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מירוץ ההר</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Segoe UI", Arial, sans-serif; background: #0b1630; color: #fff; }
+  svg.scene { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #climbers { position: absolute; inset: 0; z-index: 1; }
+  .hud { z-index: 2; } .board, .toast { z-index: 3; } .win { z-index: 10; } canvas.confetti { z-index: 11; }
+  .hud { position: absolute; top: 2.5vh; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 1vh; pointer-events: none; }
+  .title { font-size: 5.2vh; font-weight: 900; letter-spacing: .02em; text-shadow: 0 .4vh 0 #0006, 0 0 3vh #4fc3ff88; }
+  .pills { display: flex; gap: 1.2vh; flex-wrap: wrap; justify-content: center; }
+  .pill { background: #000a; border: .25vh solid #ffffff33; border-radius: 99vh; padding: .8vh 2.2vh; font-size: 2.6vh; font-weight: 700; }
+  .pill b { color: #ffd54a; }
+  .prize { font-size: 3.6vh; border-color: #ffd54a; background: linear-gradient(90deg, #6b3d00cc, #a66a00cc); }
+  .status { font-size: 2.4vh; opacity: .9; background: #000a; padding: .6vh 2vh; border-radius: 1vh; }
+
+  .climber { position: absolute; transform: translate(-50%, -100%); transition: left 1.2s cubic-bezier(.3,1.4,.5,1), top 1.2s cubic-bezier(.3,1.4,.5,1); display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+  .climber .av { width: 7vh; height: 7vh; border-radius: 50%; border: .5vh solid #fff; background: #555 center/cover; display: grid; place-items: center; font-weight: 900; font-size: 3.2vh; box-shadow: 0 .6vh 1.4vh #0008; }
+  .climber .tag { margin-top: .4vh; background: #000c; border-radius: .8vh; padding: .2vh 1vh; font-size: 1.9vh; font-weight: 700; white-space: nowrap; max-width: 22vh; overflow: hidden; text-overflow: ellipsis; }
+  .climber .tag i { font-style: normal; color: #ffd54a; }
+  .climber.lead .av { border-color: #ffd54a; width: 8.5vh; height: 8.5vh; }
+  .climber.lead::before { content: "👑"; font-size: 4vh; position: absolute; top: -4.2vh; }
+  .climber.bump .av { animation: bump .6s; }
+  @keyframes bump { 0%{transform:scale(1)} 40%{transform:scale(1.4)} 100%{transform:scale(1)} }
+
+  .board { position: absolute; right: 2vh; bottom: 2vh; background: #000b; border-radius: 1.4vh; padding: 1vh 1.4vh; min-width: 22vh; font-size: 1.8vh; }
+  .board h3 { margin: 0 0 .5vh; font-size: 2vh; color: #ffd54a; }
+  .board ol { margin: 0; padding-inline-start: 3vh; }
+  .board li { margin: .3vh 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 26vh; }
+  .board li span { color: #ffd54a; font-weight: 700; }
+
+  .toast { position: absolute; left: 50%; top: 27vh; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: .8vh; pointer-events: none; }
+  .toast div { background: linear-gradient(90deg, #ff2e63, #ff8a00); padding: 1.2vh 2.6vh; border-radius: 99vh; font-size: 2.2vh; font-weight: 800; display: flex; gap: 1vh; align-items: center; box-shadow: 0 .6vh 2vh #0008; animation: toast 3.2s forwards; white-space: nowrap; }
+  .toast img { height: 3.6vh; }
+  @keyframes toast { 0%{opacity:0; transform:translateY(-2vh) scale(.8)} 10%{opacity:1; transform:none} 80%{opacity:1} 100%{opacity:0; transform:translateY(-2vh)} }
+
+  .win { position: absolute; inset: 0; display: none; place-items: center; background: radial-gradient(circle, #0009, #000d); }
+  .win.show { display: grid; animation: fade .6s; }
+  .win .card { max-width: 92vw; text-align: center; padding: 4vh 5vh; border-radius: 3vh; background: linear-gradient(160deg, #2b1a00, #6b4300); border: .5vh solid #ffd54a; box-shadow: 0 0 8vh #ffd54a88; animation: pop .8s cubic-bezier(.3,1.6,.5,1); }
+  .win .av { width: 18vh; height: 18vh; border-radius: 50%; margin: 0 auto 2vh; border: .8vh solid #ffd54a; background: #555 center/cover; display: grid; place-items: center; font-size: 8vh; font-weight: 900; }
+  .win h1 { margin: 0; font-size: 5vh; color: #ffd54a; }
+  .win h2 { margin: 1vh 0; font-size: 4.4vh; }
+  .win p { margin: .6vh 0; font-size: 3vh; }
+  @keyframes fade { from{opacity:0} }
+  @keyframes pop { from{transform:scale(.3); opacity:0} }
+  canvas.confetti { position: absolute; inset: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<svg class="scene" viewBox="0 -350 1000 1950" preserveAspectRatio="xMidYMid slice" id="scene">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1630"/><stop offset=".55" stop-color="#2a4a8a"/><stop offset="1" stop-color="#f0a46b"/></linearGradient>
+    <linearGradient id="rock" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6f7f99"/><stop offset="1" stop-color="#2f3a52"/></linearGradient>
+    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b5486"/><stop offset="1" stop-color="#22335a"/></linearGradient>
+  </defs>
+  <rect y="-350" width="1000" height="1950" fill="url(#sky)"/>
+  <g fill="#fff" opacity=".8" id="stars"></g>
+  <path d="M-50 1600 L180 900 L330 1150 L470 820 L640 1120 L820 880 L1050 1600Z" fill="url(#far)" opacity=".7"/>
+  <path d="M60 1600 L500 260 L940 1600Z" fill="url(#rock)"/>
+  <path d="M500 260 L420 500 L470 470 L500 520 L540 465 L585 505 Z" fill="#f4f8ff"/>
+  <path d="M500 260 L585 505 L640 680 L560 560 Z" fill="#00000022"/>
+  <path id="trail" d="" fill="none" stroke="#ffe7a8" stroke-width="10" stroke-dasharray="4 22" stroke-linecap="round" opacity=".85"/>
+  <g transform="translate(500 262)"><line x1="0" y1="0" x2="0" y2="-120" stroke="#ddd" stroke-width="6"/><path d="M0 -120 L90 -95 L0 -70Z" fill="#ff2e63"/><text x="0" y="-135" font-size="38" text-anchor="middle" fill="#fff" font-weight="900">🏁</text></g>
+  <path d="M-50 1600 L-50 1470 Q250 1420 500 1480 T1050 1450 L1050 1600Z" fill="#1f5a3a"/>
+</svg>
+
+<div id="climbers"></div>
+
+<div class="hud">
+  <div class="title">🏔️ מירוץ ההר</div>
+  <div class="pills">
+    <div class="pill prize">💰 פרס לזוכה: <b id="prize">0</b> מטבעות</div>
+  </div>
+  <div class="pills">
+    <div class="pill">🎯 לפסגה: <b id="goal">0</b> מטבעות</div>
+    <div class="pill" id="timerPill" style="display:none">⏱️ <b id="timer">0:00</b></div>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<div class="board"><h3>🏆 הכי גבוהים</h3><ol id="board"></ol></div>
+<div class="toast" id="toasts"></div>
+
+<div class="win" id="win"><div class="card">
+  <div class="av" id="winAv"></div>
+  <h1>🎉 הגיע לפסגה! 🎉</h1>
+  <h2 id="winName"></h2>
+  <p>זוכה בשליש מהלייב</p>
+  <p>💰 <b id="winPrize"></b> מטבעות</p>
+</div></div>
+<canvas class="confetti" id="confetti"></canvas>
+
+<script>
+// ----- trail up the mountain (viewBox coordinates) -----
+const TRAIL = [[130,1490],[510,1370],[190,1190],[700,1010],[330,840],[620,680],[430,530],[500,300]];
+document.getElementById('trail').setAttribute('d', 'M' + TRAIL.map(p => p.join(' ')).join(' L'));
+const segLen = TRAIL.slice(1).map((p, i) => Math.hypot(p[0] - TRAIL[i][0], p[1] - TRAIL[i][1]));
+const totalLen = segLen.reduce((a, b) => a + b, 0);
+function pointAt(f) {
+  let d = Math.min(Math.max(f, 0), 1) * totalLen;
+  for (let i = 0; i < segLen.length; i++) {
+    if (d <= segLen[i]) { const t = d / segLen[i]; return [TRAIL[i][0] + (TRAIL[i+1][0] - TRAIL[i][0]) * t, TRAIL[i][1] + (TRAIL[i+1][1] - TRAIL[i][1]) * t]; }
+    d -= segLen[i];
+  }
+  return TRAIL[TRAIL.length - 1];
+}
+// stars
+const stars = document.getElementById('stars');
+for (let i = 0; i < 70; i++) { const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); c.setAttribute('cx', Math.random()*1000); c.setAttribute('cy', Math.random()*1000-350); c.setAttribute('r', Math.random()*2.2+.4); stars.appendChild(c); }
+
+// Converts a viewBox point to screen pixels (the SVG uses "slice", so it may be cropped)
+function toScreen([x, y]) {
+  const svg = document.getElementById('scene');
+  const pt = svg.createSVGPoint(); pt.x = x; pt.y = y;
+  const p = pt.matrixTransform(svg.getScreenCTM());
+  return [p.x, p.y];
+}
+
+const COLORS = ['#ff2e63','#08d9d6','#ffb400','#7c4dff','#00c853','#ff6d00','#2979ff','#e040fb'];
+const colorFor = id => COLORS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function avatarHtml(el, c) {
+  el.style.backgroundColor = colorFor(c.id);
+  if (c.avatar) { el.style.backgroundImage = `url("${c.avatar.replace(/"/g, '')}")`; el.textContent = ''; }
+  else { el.style.backgroundImage = ''; el.textContent = (c.name || '?').trim().charAt(0).toUpperCase(); }
+}
+
+let state = null, clockOffset = 0;
+const MAX_ON_MOUNTAIN = 10;
+const nodes = new Map();
+
+function render() {
+  if (!state) return;
+  const g = state.game;
+  document.getElementById('prize').textContent = g.prize.toLocaleString();
+  document.getElementById('goal').textContent = g.settings.summitCoins.toLocaleString();
+  document.getElementById('status').textContent =
+    g.status === 'waiting' ? 'הסיבוב עוד לא התחיל' :
+    g.status === 'finished' ? (g.winner ? `🏆 ${g.winner.name} ניצח!` : 'הסיבוב נגמר') :
+    '🎁 שלחו מתנה כדי לטפס! כל מטבע = צעד למעלה';
+
+  const top = g.ranking.slice(0, MAX_ON_MOUNTAIN);
+  const layer = document.getElementById('climbers');
+  const keep = new Set(top.map(c => c.id));
+  for (const [id, el] of nodes) if (!keep.has(id)) { el.remove(); nodes.delete(id); }
+
+  // climbers close to each other get pushed sideways so they don't cover each other
+  const placed = [];
+  top.forEach((c, i) => {
+    let el = nodes.get(c.id);
+    if (!el) {
+      el = document.createElement('div'); el.className = 'climber';
+      el.innerHTML = '<div class="av"></div><div class="tag"></div>';
+      layer.appendChild(el); nodes.set(c.id, el);
+    }
+    avatarHtml(el.querySelector('.av'), c);
+    el.querySelector('.tag').innerHTML = `<bdi>${esc(c.name)}</bdi> <i>${c.coins.toLocaleString()}</i>`;
+    el.classList.toggle('lead', i === 0);
+    const f = c.coins / g.settings.summitCoins;
+    let [x, y] = toScreen(pointAt(f));
+    const near = placed.filter(p => Math.hypot(p[0] - x, p[1] - y) < innerHeight * 0.085).length;
+    if (near) x += (near % 2 ? 1 : -1) * Math.ceil(near / 2) * innerHeight * 0.095;
+    placed.push([x, y]);
+    el.style.left = x + 'px'; el.style.top = y + 'px';
+    el.style.zIndex = 100 - i;
+  });
+
+  document.getElementById('board').innerHTML = g.ranking.slice(0, 3).map(c =>
+    `<li><bdi>${esc(c.name)}</bdi> - <span>${Math.min(100, Math.floor(c.coins / g.settings.summitCoins * 100))}%</span></li>`).join('') || '<li style="list-style:none;opacity:.7">עוד אין מטפסים</li>';
+
+  const win = document.getElementById('win');
+  if (g.status === 'finished' && g.winner) {
+    if (!win.classList.contains('show')) {
+      avatarHtml(document.getElementById('winAv'), g.winner);
+      document.getElementById('winName').textContent = g.winner.name;
+      document.getElementById('winPrize').textContent = g.winner.prize.toLocaleString();
+      win.classList.add('show'); confetti(); fanfare();
+    }
+  } else win.classList.remove('show');
+  tickTimer();
+}
+
+function tickTimer() {
+  const g = state?.game, pill = document.getElementById('timerPill');
+  if (!g || g.status !== 'running' || !g.endsAt) { pill.style.display = 'none'; return; }
+  const left = Math.max(0, Math.round((g.endsAt - (Date.now() + clockOffset)) / 1000));
+  pill.style.display = '';
+  document.getElementById('timer').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+}
+setInterval(tickTimer, 500);
+addEventListener('resize', render);
+
+function showGift(gift) {
+  const box = document.createElement('div');
+  box.innerHTML = `${gift.image ? `<img src="${esc(gift.image)}" alt="">` : '🎁'} <bdi>${esc(gift.name)}</bdi> שלח ${esc(gift.giftName)} ⬆️ +${gift.coins.toLocaleString()}`;
+  const list = document.getElementById('toasts');
+  list.prepend(box); while (list.children.length > 3) list.lastChild.remove();
+  setTimeout(() => box.remove(), 3300);
+  const el = nodes.get(gift.userId);
+  if (el) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+  chime(gift.coins);
+}
+
+// ----- sounds (no files needed) -----
+let audio;
+function tone(freq, start, dur, type = 'triangle', vol = .15) {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  const o = audio.createOscillator(), v = audio.createGain();
+  o.type = type; o.frequency.value = freq; o.connect(v); v.connect(audio.destination);
+  const t = audio.currentTime + start;
+  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(.001, t + dur);
+  o.start(t); o.stop(t + dur);
+}
+function chime(coins) { try { const n = coins >= 100 ? 4 : coins >= 10 ? 3 : 2; for (let i = 0; i < n; i++) tone(660 * Math.pow(1.26, i), i * .08, .3); } catch {} }
+function fanfare() { try { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, i * .16, .4, 'square', .08)); } catch {} }
+
+// ----- confetti -----
+function confetti() {
+  const cv = document.getElementById('confetti'), ctx = cv.getContext('2d');
+  cv.width = innerWidth; cv.height = innerHeight;
+  const parts = Array.from({ length: 220 }, () => ({ x: Math.random() * cv.width, y: -Math.random() * cv.height, s: 6 + Math.random() * 8, v: 2 + Math.random() * 4, r: Math.random() * 6, c: COLORS[Math.floor(Math.random() * COLORS.length)] }));
+  const end = Date.now() + 6000;
+  (function frame() {
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    for (const p of parts) { p.y += p.v; p.x += Math.sin(p.y / 30) * 1.5; p.r += .1; if (p.y > cv.height && Date.now() < end) p.y = -10;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore(); }
+    const stillWinning = document.getElementById('win').classList.contains('show');
+    if (stillWinning && Date.now() < end + 3000) requestAnimationFrame(frame); else ctx.clearRect(0, 0, cv.width, cv.height);
+  })();
+}
+
+// ----- connection to the server -----
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.type === 'state') { state = msg; clockOffset = msg.now - Date.now(); render(); }
+    else if (msg.type === 'gift') showGift(msg.gift);
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+connect();
+</script>
+</body>
+</html>

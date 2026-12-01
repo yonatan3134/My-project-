@@ -1,0 +1,16 @@
+{
+  "name": "tiktok-mountain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mountain climbing race for TikTok LIVE gifts",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "tiktok-live-connector": "2.5.0",
+    "ws": "^8.18.0"
+  }
+}
