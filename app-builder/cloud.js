@@ -107,6 +107,12 @@ export function createCloud({ onStatus = () => {} } = {}) {
       if (error) throw error;
       return data.map(fromRow);
     },
+    async get(id) {
+      if (!user) return null;
+      const { data, error } = await client.from('projects').select('*').eq('owner', user.id).eq('id', id).maybeSingle();
+      if (error) throw error;
+      return data ? fromRow(data) : null;
+    },
     queue(p) {
       if (!user) return;
       pending.set(p.id, p);

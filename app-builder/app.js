@@ -100,7 +100,9 @@ function createProject({ name = 'פרויקט חדש', mode = 'blocks', blocks =
 function save(p = current) {
   if (p) {
     p.updated = Date.now();
-    if (!isPristine(p)) cloud?.queue(p); // an untouched starter project doesn't need to reach the cloud
+    // an untouched starter project doesn't need to reach the cloud; while the server builds a project,
+    // the server writes it (the finished game is taken from there)
+    if (!isPristine(p) && !p.jobId) cloud?.queue(p);
   }
   store.set(userKey(PROJECTS_STORE), projects);
   if (current) store.set(userKey(CURRENT_STORE), current.id);
@@ -218,6 +220,9 @@ function renderChat() {
   w.append(chips);
   els.chat.append(w);
   for (const m of current.messages) addBubble(m.role, m.text);
+  for (const f of following.values()) if (f.projectId === current.id) els.chat.append(f.bubble);
+  els.chat.scrollTop = els.chat.scrollHeight;
+  refreshBusy();
 }
 
 function send(textArg) {
@@ -285,26 +290,33 @@ const PHASES = {
   writing: '✍️ כותב קוד',
   continuing: '✍️ ממשיך לכתוב...',
   drawing: '🎨 מסיים לצייר...',
+  checking: '🔍 בודק את הקוד ומתקן בעיות...',
+  fixing: '🔧 מתקן את השגיאה...',
+  saving: '💾 שומר את המשחק בפרויקט...',
   done: '✅ מוכן!',
 };
 
-function progressBubble() {
+function progressBubble(server = false) {
   const div = document.createElement('div');
   div.className = 'msg bot ai-progress';
-  div.innerHTML = '<div class="ai-status"></div><div class="ai-message"></div><div class="ai-images"></div>';
+  div.innerHTML = '<div class="ai-status"></div><div class="ai-message"></div><div class="ai-images"></div><div class="ai-hint"></div>';
+  if (server) div.querySelector('.ai-hint').textContent = '☁️ הבנייה רצה בשרת: אפשר לסגור את האפליקציה, והמשחק יישמר בפרויקט לבד.';
   els.chat.append(div);
   return div;
 }
 
 function showProgress(bubble, p) {
-  const lines = p.html ? p.html.split('\n').length : 0;
+  const lines = p.lines || (p.html ? p.html.split('\n').length : 0);
   const who = {
     claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'cloudflare-top': '⭐ משודרג', 'groq-premium': '⭐ משודרג',
-    'groq-ultra': '🚀 אולטרה', 'cloudflare-ultra': '🚀 אולטרה', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
+    'groq-ultra': '🚀 אולטרה', 'cloudflare-ultra': '🚀 אולטרה', team: '🚀 צוות', 'groq-qwen': 'Qwen 3.8', 'cloudflare-qwen': 'Qwen 3.8', 'groq-oss': 'gpt-oss', 'cloudflare-oss': 'gpt-oss', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
     openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר',
   }[p.provider];
   bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
     ? `${PHASES.writing}${who ? ' (' + who + ')' : ''}... ${lines} שורות`
+    : p.phase === 'planning' ? '🧠 מודל 1 מתכנן את המשחק: שליטה, מסכים, ניקוד וציורים...'
+    : p.phase === 'team' ? '👷 שלושה מודלים בונים במקביל: ' + (p.team || []).map(m => `${m.label} ${m.state === 'failed' ? '❌' : m.state === 'slow' ? '🐢' : m.state === 'done' ? '✅' : m.state === 'waiting' ? '⏳' : ((m.lines ?? m.text.split('\n').length) + ' שורות')}`).join(' · ')
+    : p.phase === 'judging' ? '🏆 משחק בשלוש הגרסאות ובוחר את הכי טובה...'
     : p.phase === 'loading'
       ? `📥 מכין את ה-AI במכשיר... ${p.load ? Math.round(p.load.fraction * 100) + '%' : ''}`
       : p.phase === 'thinking' && p.premium ? PHASES.thinkingPremium : (PHASES[p.phase] || PHASES.thinking);
@@ -316,19 +328,25 @@ function showProgress(bubble, p) {
     tile.className = 'ai-img ' + img.status;
     tile.title = img.description + (img.error ? '\n⚠️ ' + img.error : '');
     if (img.status === 'done' && !tile.querySelector('img')) { tile.innerHTML = ''; const im = document.createElement('img'); im.src = img.url; im.alt = id; tile.append(im); }
-    else if (img.status === 'drawing') tile.textContent = (img.note === 'horde' ? '⏳ ' : '🎨 ') + id;
+    else if (img.status === 'drawing' || img.status === 'waiting') tile.textContent = (img.status === 'waiting' || img.note === 'horde' || img.horde ? '⏳ ' : '🎨 ') + id;
     else if (img.status === 'failed') tile.textContent = '⚠️ ' + id;
   }
   els.chat.scrollTop = els.chat.scrollHeight;
 }
 
-function setAiBusy(busy) {
+// Builds running on the server that this page follows: job id -> { projectId, bubble }
+const following = new Map();
+let starting = false; // a build request is on its way to the server
+const buildingHere = () => starting || !!aiAbort || (!!current && [...following.values()].some(f => f.projectId === current.id));
+function refreshBusy() {
+  const busy = buildingHere();
   $('sendBtn').disabled = busy;
   $('stopBtn').hidden = !busy;
 }
+const setAiBusy = refreshBusy;
 
 async function aiSend(text) {
-  if (aiAbort) return;
+  if (buildingHere()) return;
   const premium = premiumOn && !!cloud?.user;
   const ultra = aiLevel === 'ultra' && !!cloud?.user;
   if (premium && profile.credits === 0) {
@@ -359,6 +377,36 @@ async function aiSend(text) {
   addBubble('user', text);
   save(target);
 
+  // Signed in and online: the server builds it by itself (the app can close meanwhile).
+  let startNote = '';
+  if (where !== 'device' && cloud?.user && navigator.onLine) {
+    starting = true;
+    refreshBusy();
+    try {
+      await cloud.flush(); // the project, with this message, reaches the cloud before the server writes into it
+      const level = premium ? 'premium' : ultra ? 'ultra' : 'normal';
+      const start = await ai.startJob({ prompt: text, code, assets, projectId: target.id, level });
+      target.jobId = start.job;
+      saveLocalOnly();
+      if (premium) loadProfile();
+      followJob(start.job, target.id);
+      return;
+    } catch (err) {
+      // the server couldn't take it (daily limit...): the AI on this device builds it, if there is one
+      if (where !== 'auto' || !deviceReady || ['no_credits', 'busy'].includes(err.code)) {
+        if (err.code === 'no_credits') setTimeout(openCredits, 300);
+        target.messages.push({ role: 'bot', text: '⚠️ ' + (err.message || err) });
+        addBubble('bot', '⚠️ ' + (err.message || err)).className = 'msg err';
+        save(target);
+        return;
+      }
+      startNote = err.message;
+    } finally {
+      starting = false;
+      refreshBusy();
+    }
+  }
+
   const bubble = progressBubble();
   aiAbort = new AbortController();
   setAiBusy(true);
@@ -367,7 +415,7 @@ async function aiSend(text) {
   try {
     const res = await ai.build({
       prompt: text, code, assets, projectId: target.id, signal: aiAbort.signal,
-      where, deviceKey: device.key, deviceReady, premium, ultra,
+      where: startNote ? 'device' : where, deviceKey: device.key, deviceReady, premium, ultra,
       onProgress: (p) => {
         showProgress(bubble, p);
         if (current === target && p.html) els.code.value = p.html;
@@ -420,9 +468,10 @@ async function aiSend(text) {
     if (title && ['פרויקט AI', 'פרויקט חדש'].includes(target.name)) target.name = title.trim();
     const failed = Object.entries(res.images).filter(([, i]) => i.status === 'failed');
     let reply = res.message || 'מוכן! ✨';
+    if (startNote) res.note = startNote;
     if (res.note && res.provider === 'device') reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
     else if (res.note) reply += `\n${res.note}`;
-    if (failed.length) reply += `\n⚠️ ${failed.length} ציורים לא הצליחו, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
+    if (failed.length) reply += `\n⚠️ ${failed.length > 1 ? failed.length + ' ציורים לא הצליחו' : 'ציור אחד לא הצליח'}, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
     if (res.cut) reply += '\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש "תמשיך" או גרסה פשוטה יותר.';
     if (res.pending) {
       reply += '\n🎨 עוד ציורים בדרך. הם יופיעו במשחק לבד כשיהיו מוכנים.';
@@ -459,6 +508,135 @@ async function aiSend(text) {
     aiAbort = null;
     setAiBusy(false);
     if (premium) loadProfile();
+  }
+}
+
+// ----- following a build that runs on the server -----
+let frameHtml = '';
+
+/** Takes the project as the server saved it. */
+async function pullProject(id) {
+  let row = null;
+  try { row = await cloud.get(id); } catch { /* offline: keep what we have */ }
+  let p = projects.find(x => x.id === id);
+  if (!row) return p || null;
+  if (!p) { p = normalize(row); projects.unshift(p); }
+  else Object.assign(p, { name: row.name, mode: row.mode, blocks: row.blocks, html: row.html, messages: row.messages, updated: row.updated });
+  p.synced = true;
+  delete p.untouched;
+  saveLocalOnly();
+  renderProjects();
+  return p;
+}
+
+function showProjectNow(p) {
+  if (current !== p) return;
+  els.code.value = p.html;
+  renderChat();
+  if (frameHtml !== p.html) showInFrame(p.html);
+}
+
+/**
+ * Shows a server build as it goes (the game appears as soon as its code is ready, then each picture),
+ * then plays the finished game once; if it hits errors, the server fixes them (up to two rounds).
+ */
+async function followJob(jobId, projectId, opts = {}) {
+  if (following.has(jobId) || !ai) return;
+  const f = { projectId, bubble: progressBubble(true) };
+  following.set(jobId, f);
+  if (current?.id !== projectId) f.bubble.remove(); // it appears when its project is opened
+  refreshBusy();
+  const end = () => { following.delete(jobId); f.bubble.remove(); refreshBusy(); };
+  const status = (t) => { f.bubble.querySelector('.ai-status').textContent = t; };
+  let shown = '';
+  let switched = !!opts.quiet;
+  let final;
+  try {
+    final = await ai.watchJob(jobId, {
+      onUpdate: ({ job, parts }) => {
+        showProgress(f.bubble, ai.progressOf(job, parts));
+        if (job.html && current?.id === projectId) {
+          const done = { ...(job.assets || {}) };
+          for (const [id, img] of Object.entries(job.images || {})) if (img.status === 'done') done[id] = img;
+          const key = job.html.length + ':' + Object.keys(done).length;
+          if (key !== shown) {
+            shown = key;
+            const html = withAssets(job.html, done);
+            els.code.value = html;
+            showInFrame(html);
+            if (!switched) { switched = true; setMobileView('preview'); }
+          }
+        }
+      },
+    });
+  } catch (err) {
+    end();
+    const p = projects.find(x => x.id === projectId);
+    if (p?.jobId === jobId) { delete p.jobId; saveLocalOnly(); }
+    console.warn('build', jobId, err);
+    return;
+  }
+  const { job } = final;
+  const p = await pullProject(projectId);
+  const latest = !p || !p.jobId || p.jobId === jobId;
+  if (!p || !latest || [...following].some(([id, x]) => id !== jobId && x.projectId === projectId)) {
+    // another build of this project is on its way: that one finishes the story
+    end();
+    if (p) showProjectNow(p);
+    return;
+  }
+  if (job.status !== 'done') {
+    end();
+    if (job.error === 'stopped') p.messages.push({ role: 'bot', text: '⏹️ הבנייה נעצרה.' });
+    delete p.jobId;
+    save(p);
+    showProjectNow(p);
+    if (job.level === 'premium') loadProfile();
+    return;
+  }
+  // play it once like a player would
+  status('🧪 משחק במשחק לבדוק שהכל עובד...');
+  const errors = p.html.trim() ? await testRun(p.html, els.frame.getAttribute('sandbox')) : [];
+  const round = opts.round || 0;
+  if (errors.length && round < 2) {
+    status(`🔧 מצאתי שגיאה ומתקן (${round + 1}/2): ${errors[0].slice(0, 80)}`);
+    const parts = splitAssets(p.html);
+    try {
+      const fix = await ai.startJob({
+        prompt: `When the page runs and someone starts playing, it throws these JavaScript errors: ${errors.join(' | ')}. Find the cause and fix it. Keep everything else the same.`,
+        code: parts.code, assets: parts.assets, projectId, level: 'normal', fix: true,
+      });
+      p.jobId = fix.job;
+      saveLocalOnly();
+      end();
+      followJob(fix.job, projectId, { round: round + 1, quiet: true });
+      return;
+    } catch { /* no fixes left today: say what was found */ }
+  }
+  // pictures from the volunteer service still have their background: cut them out here
+  const polished = await ai.polishPictures(p.html, projectId).catch(() => null);
+  if (polished) p.html = polished;
+  p.messages.push({ role: 'bot', text: errors.length
+    ? `⚠️ כשמשחקים, המשחק נתקל בשגיאה: ${errors[0].slice(0, 100)}. אפשר ללחוץ על "🔧 תקן שגיאה".`
+    : round ? '🧪 שיחקתי במשחק אחרי התיקון: עכשיו הוא רץ בלי שגיאות.' : '🧪 שיחקתי במשחק: הוא נטען ורץ בלי שגיאות.' });
+  delete p.jobId;
+  end();
+  save(p);
+  showProjectNow(p);
+  if (job.level === 'premium') loadProfile();
+}
+
+/** Builds that went on while the app was closed (or that were started on another device). */
+async function resumeJobs() {
+  if (!cloud?.user || !ai) return;
+  for (const p of projects) if (p.jobId) followJob(p.jobId, p.id, { quiet: true });
+  let running = [];
+  try { running = await ai.runningJobs(); } catch { return; }
+  for (const j of running) {
+    const p = projects.find(x => x.id === j.project_id);
+    if (!p) continue;
+    if (!p.jobId) { p.jobId = j.id; saveLocalOnly(); }
+    followJob(j.id, p.id, { quiet: true, round: j.fix ? 1 : 0 });
   }
 }
 
@@ -658,7 +836,11 @@ function setMobileView(view) {
 
 $('aiTab').hidden = !ai;
 document.querySelectorAll('[data-ai]').forEach(b => b.onclick = () => setAiMode(b.dataset.ai === 'on'));
-$('stopBtn').onclick = () => aiAbort?.abort();
+$('stopBtn').onclick = () => {
+  if (aiAbort) { aiAbort.abort(); return; }
+  // a build on the server: ask the server to stop it
+  for (const [id, f] of following) if (f.projectId === current?.id) ai.jobAction('job-cancel', id).catch((err) => addBubble('bot', '⚠️ ' + err.message));
+};
 setAiMode(aiMode);
 
 // ---------- wiring ----------
@@ -728,6 +910,7 @@ $('runBtn').onclick = () => { els.frame.srcdoc = ''; render(); };
 // ----- errors in the running app: show a fix button -----
 let frameErrors = [];
 function showInFrame(html) {
+  frameHtml = html;
   frameErrors = [];
   $('fixBtn').hidden = true;
   els.frame.srcdoc = withReporter(html);
@@ -794,7 +977,13 @@ async function syncFromCloud() {
   const toUpload = [];
   for (const l of projects) {
     const r = remoteById.get(l.id);
-    if (r) { merged.push(r.updated >= l.updated ? r : l); if (l.updated > r.updated) toUpload.push(l); remoteById.delete(l.id); }
+    if (r) {
+      const pick = r.updated >= l.updated ? r : l;
+      if (l.jobId) pick.jobId = l.jobId; // the server is building it
+      merged.push(pick);
+      if (l.updated > r.updated && !l.jobId) toUpload.push(l);
+      remoteById.delete(l.id);
+    }
     else if (l.synced) { /* deleted on another device */ }
     else if (!isPristine(l) || !remote.length) { merged.push(l); if (!isPristine(l)) toUpload.push(l); }
   }
@@ -828,6 +1017,7 @@ async function setUser(user) {
   if (user) {
     await syncFromCloud();
     if (moved) addBubble('bot', `☁️ העברתי ${moved} פרויקטים לחשבון שלך. עכשיו הם יופיעו בכל מכשיר שתתחבר ממנו.`);
+    resumeJobs();
   }
 }
 
