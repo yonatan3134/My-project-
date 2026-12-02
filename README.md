@@ -11,4 +11,4 @@ Building a game
 
 ## free-ai
 
-🦙🌐 צ'אט AI שרץ על המחשב שלך עם מודל קוד פתוח בלי צנזורה, ומחפש באינטרנט. פרטים: [free-ai/README.md](free-ai/README.md)
+🦙🌐 צ'אט AI שרץ על המחשב שלך עם מודל קוד פתוח בלי צנזורה, ומחפש באינטרנט ובדארק ווב (Tor). פרטים: [free-ai/README.md](free-ai/README.md)

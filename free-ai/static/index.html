@@ -29,6 +29,8 @@ header select{background:var(--panel2);border:1px solid var(--line);border-radiu
 .toggle{display:flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:5px 12px;user-select:none;cursor:pointer}
 .toggle input{accent-color:var(--accent)}
 #menuBtn{display:none}
+#torToggle.on{border-color:#a259ff;background:#a259ff22}
+body.tor{--accent:#a259ff;--accent2:#7d3cff}
 #conn{font-size:13px;color:var(--muted);margin-inline-start:auto}
 #log{flex:1;overflow:auto;padding:20px 16px 8px}
 .wrap{max-width:820px;margin:0 auto}
@@ -90,6 +92,7 @@ dialog textarea,dialog input[type=text],dialog input[type=number]{width:100%;bac
     <button class="btn" id="menuBtn">☰</button>
     <select id="model" title="מודל"></select>
     <label class="toggle" title="לאפשר ל-AI לחפש ולקרוא באינטרנט"><input type="checkbox" id="web" checked> 🌐 אינטרנט</label>
+    <label class="toggle" id="torToggle" title="דארק ווב: כל החיפושים עוברים דרך Tor, וה-AI יכול לחפש ולפתוח אתרי .onion"><input type="checkbox" id="tor"> 🧅 דארק ווב</label>
     <span id="conn">בודק חיבור…</span>
   </header>
   <div id="log"><div class="wrap" id="msgs"></div></div>
@@ -133,7 +136,7 @@ const store = {
 };
 let chats = store.get('fa.chats', []);
 let current = store.get('fa.current', null);
-let settings = Object.assign({system:'', temperature:0.7, num_ctx:8192, web:true, model:''}, store.get('fa.settings', {}));
+let settings = Object.assign({system:'', temperature:0.7, num_ctx:8192, web:true, tor:false, model:''}, store.get('fa.settings', {}));
 let controller = null;
 
 // ---------- tiny safe markdown ----------
@@ -270,7 +273,7 @@ async function send(){
   ai.status = 'חושב…'; paint();
   try{
     await stream('/api/chat', {
-      model: $('#model').value, web: $('#web').checked, system: settings.system,
+      model: $('#model').value, web: $('#web').checked, tor: $('#web').checked && $('#tor').checked, system: settings.system,
       temperature: settings.temperature, num_ctx: settings.num_ctx,
       messages: c.messages.slice(0, -1).map(m => ({role:m.role, content:m.content}))
     }, ev => {
@@ -295,7 +298,24 @@ $('#ask').onsubmit = e => { e.preventDefault(); send(); };
 $('#newChat').onclick = () => { newChat(); $('#side').classList.remove('open'); $('#q').focus(); };
 $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
 $('#web').checked = settings.web;
-$('#web').onchange = () => { settings.web = $('#web').checked; store.set('fa.settings', settings); };
+$('#web').onchange = () => { settings.web = $('#web').checked; store.set('fa.settings', settings); paintTor(); };
+$('#tor').checked = settings.tor;
+function paintTor(){
+  const on = $('#tor').checked && $('#web').checked;
+  $('#torToggle').classList.toggle('on', on); document.body.classList.toggle('tor', on);
+}
+async function checkTor(){
+  paintTor();
+  if(!$('#tor').checked) { loadModels(); return; }
+  if(!$('#web').checked){ $('#web').checked = true; settings.web = true; store.set('fa.settings', settings); paintTor(); }
+  $('#conn').textContent = '🧅 מתחבר ל-Tor…';
+  try{
+    const r = await (await fetch('/api/tor')).json();
+    $('#conn').innerHTML = r.ok ? `🧅 מחובר ל-Tor · IP יציאה ${esc(r.ip || '')}`
+      : '<span class="err">❌ Tor לא פועל. פתח את Tor Browser והשאר אותו פתוח, או הפעל את שירות tor.</span>';
+  }catch(e){ $('#conn').innerHTML = '<span class="err">❌ בדיקת Tor נכשלה</span>'; }
+}
+$('#tor').onchange = () => { settings.tor = $('#tor').checked; store.set('fa.settings', settings); checkTor(); };
 $('#model').onchange = () => { settings.model = $('#model').value; store.set('fa.settings', settings); };
 $('#settingsBtn').onclick = () => {
   $('#sys').value = settings.system; $('#temp').value = settings.temperature; $('#tempVal').textContent = settings.temperature; $('#ctx').value = settings.num_ctx;
@@ -323,7 +343,7 @@ $('#pullBtn').onclick = async () => {
   $('#pullBtn').disabled = false;
 };
 
-render(); loadModels(); $('#q').focus();
+render(); loadModels().then(() => { if(settings.tor) checkTor(); }); $('#q').focus();
 </script>
 </body>
 </html>

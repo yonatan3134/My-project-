@@ -30,21 +30,24 @@ STATIC = Path(__file__).with_name("static")
 # ---------------------------------------------------------------- web tools
 
 
-def web_search(query, n=6):
-    """DuckDuckGo search. Returns [{title, url, snippet}]."""
+def web_search(query, n=6, tor=False):
+    """DuckDuckGo search. Returns [{title, url, snippet}]. With tor=True the search goes through Tor."""
     query = (query or "").strip()
     if not query:
         return []
+    proxies = tor_proxies() if tor else None
     try:
         from ddgs import DDGS
 
-        rows = DDGS().text(query, max_results=n) or []
+        rows = DDGS(proxy=proxies["https"] if proxies else None, timeout=30 if tor else 10).text(query, max_results=n) or []
         out = [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")} for r in rows]
         if out:
             return out
     except Exception as e:  # library missing or blocked: fall back to the HTML page
         print("ddgs failed, falling back:", e, file=sys.stderr)
-    r = requests.post("https://html.duckduckgo.com/html/", data={"q": query}, headers={"User-Agent": UA}, timeout=15)
+    r = requests.post(
+        "https://html.duckduckgo.com/html/", data={"q": query}, headers={"User-Agent": UA}, proxies=proxies, timeout=40 if tor else 15
+    )
     out = []
     for m in re.finditer(
         r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>',
@@ -109,17 +112,109 @@ def _is_public(host):
     return True
 
 
-def open_url(url):
-    """Download a page and return its readable text."""
+#  ---- Tor (dark web)
+# Tor runs as a SOCKS proxy: the "tor" service uses port 9050, Tor Browser uses 9150.
+TOR_HOST = os.environ.get("TOR_HOST", "127.0.0.1")
+TOR_PORTS = [int(os.environ["TOR_PORT"])] if os.environ.get("TOR_PORT") else [9050, 9150]
+TOR_UA = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"  # same as Tor Browser
+# Ahmia: a dark web search engine that removes child abuse material from its index.
+AHMIA = [
+    "http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion",
+    "https://ahmia.fi",
+]
+_tor_port = None
+
+
+class TorError(Exception):
+    pass
+
+
+def tor_proxies():
+    """Find a running Tor and return requests proxies for it. socks5h = DNS is resolved inside Tor too."""
+    global _tor_port
+    for port in ([_tor_port] if _tor_port else []) + TOR_PORTS:
+        try:
+            socket.create_connection((TOR_HOST, port), timeout=1).close()
+        except OSError:
+            continue
+        _tor_port = port
+        p = f"socks5h://{TOR_HOST}:{port}"
+        return {"http": p, "https": p}
+    _tor_port = None
+    raise TorError(
+        "Tor is not running. Open Tor Browser (and keep it open) or start the tor service, then try again."
+    )
+
+
+def tor_status():
+    try:
+        r = requests.get("https://check.torproject.org/api/ip", proxies=tor_proxies(), timeout=30)
+        d = r.json()
+        return {"ok": bool(d.get("IsTor")), "ip": d.get("IP"), "port": _tor_port}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def darkweb_search(query, n=8):
+    """Search .onion sites with Ahmia, through Tor."""
+    proxies = tor_proxies()
+    s = requests.Session()
+    s.proxies.update(proxies)
+    s.headers.update({"User-Agent": TOR_UA})
+    last = None
+    for base in AHMIA:
+        try:
+            # Ahmia's search form carries a hidden anti-bot field that has to be sent back.
+            home = s.get(base + "/", timeout=60).text
+            params = {"q": query}
+            form = re.search(r"<form[^>]*search[^>]*>(.*?)</form>", home, re.S | re.I)
+            for name, value in re.findall(
+                r'<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(1) if form else home
+            ):
+                params[name] = value
+            html = s.get(base + "/search/", params=params, timeout=60).text
+            out = []
+            for block in re.findall(r'<li class="result">(.*?)</li>', html, re.S):
+                m = re.search(r"redirect_url=([^\"&]+)", block)
+                url = urllib.parse.unquote(m.group(1)) if m else ""
+                if not url:
+                    c = re.search(r"<cite>(.*?)</cite>", block, re.S)
+                    url = re.sub(r"<[^>]+>", "", c.group(1)).strip() if c else ""
+                    if url and not url.startswith("http"):
+                        url = "http://" + url
+                t = re.search(r"<a[^>]*>(.*?)</a>", block, re.S)
+                p = re.search(r"<p>(.*?)</p>", block, re.S)
+                clean = lambda x: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", x.group(1) if x else "")).strip()
+                if url:
+                    out.append({"title": clean(t) or url, "url": url, "snippet": clean(p)})
+                if len(out) >= n:
+                    break
+            return out
+        except TorError:
+            raise
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"Dark web search failed: {last}")
+
+
+def open_url(url, tor=False):
+    """Download a page and return its readable text. .onion addresses (and everything, in Tor mode) go through Tor."""
     url = (url or "").strip()
     if not re.match(r"^https?://", url):
-        url = "https://" + url
+        url = ("http://" if re.match(r"^[^/]+\.onion\b", url) else "https://") + url
     host = urllib.parse.urlparse(url).hostname or ""
-    if not _is_public(host):
-        return {"url": url, "title": "", "text": "Error: this address is not allowed (local/private network)."}
-    r = requests.get(url, headers={"User-Agent": UA, "Accept-Language": "he,en;q=0.8"}, timeout=20, allow_redirects=True)
-    if not _is_public(urllib.parse.urlparse(r.url).hostname or ""):
-        return {"url": url, "title": "", "text": "Error: redirected to a private address."}
+    onion = host.endswith(".onion")
+    if onion and not tor:
+        return {"url": url, "title": "", "text": "Error: .onion sites need Dark Web mode (🧅) to be turned on."}
+    if tor:
+        # Inside Tor, DNS is resolved by the exit node, so your home network can't be reached.
+        r = requests.get(url, headers={"User-Agent": TOR_UA}, proxies=tor_proxies(), timeout=90, allow_redirects=True)
+    else:
+        if not _is_public(host):
+            return {"url": url, "title": "", "text": "Error: this address is not allowed (local/private network)."}
+        r = requests.get(url, headers={"User-Agent": UA, "Accept-Language": "he,en;q=0.8"}, timeout=20, allow_redirects=True)
+        if not _is_public(urllib.parse.urlparse(r.url).hostname or ""):
+            return {"url": url, "title": "", "text": "Error: redirected to a private address."}
     ctype = r.headers.get("content-type", "")
     if "html" not in ctype and "text" not in ctype and "json" not in ctype:
         return {"url": r.url, "title": "", "text": f"Error: unsupported content type {ctype}."}
@@ -134,6 +229,20 @@ def open_url(url):
         text = text[:PAGE_CHARS] + "\n...[truncated]"
     return {"url": r.url, "title": title, "text": text or "(empty page)"}
 
+
+DARKWEB_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "darkweb_search",
+        "description": "Search the dark web (Tor .onion sites) with the Ahmia search engine. "
+        "Use when the user asks about the dark web, onion sites or hidden services. Open results with open_url.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Search query, in English works best"}},
+            "required": ["query"],
+        },
+    },
+}
 
 TOOLS = [
     {
@@ -152,7 +261,8 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "open_url",
-            "description": "Open a web page and read its text. Use after web_search to read a result in full, or when the user gives a link.",
+            "description": "Open a web page (including .onion sites when dark web mode is on) and read its text. "
+            "Use after a search to read a result in full, or when the user gives a link.",
             "parameters": {
                 "type": "object",
                 "properties": {"url": {"type": "string", "description": "Full URL"}},
@@ -163,7 +273,7 @@ TOOLS = [
 ]
 
 
-def system_prompt(custom, web):
+def system_prompt(custom, web, tor=False):
     today = dt.date.today().strftime("%A, %d %B %Y")
     base = custom.strip() if custom and custom.strip() else (
         "You are a helpful, direct assistant. Answer in the same language the user writes in "
@@ -179,19 +289,29 @@ def system_prompt(custom, web):
             "When you use information from the web, cite sources as [1], [2] matching the order you found them, "
             "and do not invent URLs."
         )
+    if web and tor:
+        s += (
+            "\n\nDark web mode is ON: all your internet traffic goes through Tor, and you also have the tool "
+            "darkweb_search, which searches .onion sites. You can open .onion links with open_url. "
+            "Onion sites are slow and often offline; if one fails, try another result."
+        )
     return s
 
 
 # Fallback protocol for models without native tool calling.
-TEXT_TOOLS_HELP = (
-    "\n\nTOOLS: to use the internet, reply with ONLY one line in this exact form and nothing else:\n"
-    "SEARCH: <query>\n"
-    "or\n"
-    "OPEN: <url>\n"
-    "You will then receive the results and can search again or answer. "
-    "When you have enough information, write your final answer normally (without SEARCH/OPEN)."
-)
-TEXT_TOOL_RE = re.compile(r"^\s*(SEARCH|OPEN)\s*:\s*(.+?)\s*$", re.I | re.S)
+def text_tools_help(tor):
+    return (
+        "\n\nTOOLS: to use the internet, reply with ONLY one line in this exact form and nothing else:\n"
+        "SEARCH: <query>\n"
+        + ("DARKSEARCH: <query>   (searches .onion dark web sites)\n" if tor else "")
+        + "OPEN: <url>\n"
+        "You will then receive the results and can search again or answer. "
+        "When you have enough information, write your final answer normally (without SEARCH/OPEN)."
+    )
+
+
+TEXT_TOOL_RE = re.compile(r"^\s*(DARKSEARCH|SEARCH|OPEN)\s*:\s*(.+?)\s*$", re.I | re.S)
+TEXT_TOOL_START = re.compile(r"(DARKSEARCH|SEARCH|OPEN)\s*:", re.I)
 
 
 # ---------------------------------------------------------------- ollama
@@ -255,6 +375,10 @@ def run_chat(req, emit):
     """The agent loop. `emit(dict)` sends an event to the browser."""
     model = req.get("model") or DEFAULT_MODEL
     web = bool(req.get("web", True))
+    tor = web and bool(req.get("tor", False))
+    tools = TOOLS + [DARKWEB_TOOL] if tor else TOOLS
+    if tor:
+        tor_proxies()  # fail fast with a clear message if Tor isn't running
     options = {}
     if req.get("temperature") is not None:
         options["temperature"] = float(req["temperature"])
@@ -263,7 +387,7 @@ def run_chat(req, emit):
     history = [m for m in req.get("messages", []) if m.get("role") in ("user", "assistant") and m.get("content")]
 
     native = web  # try native tool calling first
-    sys_msg = {"role": "system", "content": system_prompt(req.get("system"), web)}
+    sys_msg = {"role": "system", "content": system_prompt(req.get("system"), web, tor)}
     msgs = [sys_msg] + history
     sources = []
 
@@ -279,8 +403,19 @@ def run_chat(req, emit):
         try:
             if name == "web_search":
                 q = args.get("query", "")
-                emit({"type": "status", "text": f"🔎 מחפש: {q}"})
-                res = web_search(q)
+                emit({"type": "status", "text": f"🔎 מחפש{' דרך Tor' if tor else ''}: {q}"})
+                res = web_search(q, tor=tor)
+                if not res:
+                    return "No results."
+                lines = []
+                for r in res:
+                    n = add_source(r["url"], r["title"])
+                    lines.append(f"[{n}] {r['title']}\n{r['url']}\n{r['snippet']}")
+                return "\n\n".join(lines)
+            if name == "darkweb_search" and tor:
+                q = args.get("query", "")
+                emit({"type": "status", "text": f"🧅 מחפש בדארק ווב: {q}"})
+                res = darkweb_search(q)
                 if not res:
                     return "No results."
                 lines = []
@@ -290,8 +425,8 @@ def run_chat(req, emit):
                 return "\n\n".join(lines)
             if name == "open_url":
                 u = args.get("url", "")
-                emit({"type": "status", "text": f"📄 קורא: {u}"})
-                page = open_url(u)
+                emit({"type": "status", "text": f"{'🧅' if tor else '📄'} קורא: {u}"})
+                page = open_url(u, tor=tor)
                 n = add_source(page["url"], page["title"])
                 return f"[{n}] {page['title']}\n{page['url']}\n\n{page['text']}"
             return f"Unknown tool {name}"
@@ -300,9 +435,9 @@ def run_chat(req, emit):
 
     for step in range(MAX_STEPS + 1):
         last = step == MAX_STEPS
-        use_tools = TOOLS if (native and not last) else None
+        use_tools = tools if (native and not last) else None
         if web and not native and step == 0:
-            msgs[0] = {"role": "system", "content": sys_msg["content"] + TEXT_TOOLS_HELP}
+            msgs[0] = {"role": "system", "content": sys_msg["content"] + text_tools_help(tor)}
         try:
             content, tool_calls = "", []
             tf = ThinkFilter()
@@ -323,7 +458,7 @@ def run_chat(req, emit):
                     if hold:
                         held += text
                         stripped = held.lstrip()
-                        if len(stripped) >= 7 and not re.match(r"(SEARCH|OPEN)\s*:", stripped, re.I):
+                        if len(stripped) >= 12 and not TEXT_TOOL_START.match(stripped):
                             emit({"type": "token", "text": held})
                             hold, held = False, ""
                     else:
@@ -332,7 +467,7 @@ def run_chat(req, emit):
             if native and "does not support tools" in str(e):
                 native = False
                 emit({"type": "status", "text": "המודל לא תומך בכלים מובנים, עובר למצב חיפוש טקסטואלי"})
-                msgs[0] = {"role": "system", "content": sys_msg["content"] + TEXT_TOOLS_HELP}
+                msgs[0] = {"role": "system", "content": sys_msg["content"] + text_tools_help(tor)}
                 continue
             raise
 
@@ -354,7 +489,8 @@ def run_chat(req, emit):
         m = TEXT_TOOL_RE.match(content) if (web and not native and not last) else None
         if m and "\n" not in m.group(2).strip():
             kind, arg = m.group(1).upper(), m.group(2).strip()
-            result = do_tool("web_search" if kind == "SEARCH" else "open_url", {"query": arg, "url": arg})
+            name = {"SEARCH": "web_search", "DARKSEARCH": "darkweb_search", "OPEN": "open_url"}[kind]
+            result = do_tool(name, {"query": arg, "url": arg})
             msgs.append({"role": "assistant", "content": content})
             msgs.append({"role": "user", "content": f"TOOL RESULT ({kind}: {arg}):\n\n{result}\n\nContinue."})
             emit({"type": "reset"})
@@ -389,6 +525,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/", "/index.html"):
             return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/tor":
+            return self._send(200, tor_status())
         if path == "/api/models":
             try:
                 tags = requests.get(f"{OLLAMA}/api/tags", timeout=5).json()
@@ -441,6 +579,11 @@ class Handler(BaseHTTPRequestHandler):
             fn(emit)
         except (BrokenPipeError, ConnectionResetError):
             return  # browser pressed stop
+        except TorError as e:
+            try:
+                emit({"type": "error", "text": "Tor לא פועל. פתח את Tor Browser והשאר אותו פתוח (או הפעל את שירות tor), ונסה שוב."})
+            except OSError:
+                return
         except requests.ConnectionError:
             try:
                 emit({"type": "error", "text": "אין חיבור ל-Ollama. ודא שהוא מותקן ופועל (https://ollama.com)."})
