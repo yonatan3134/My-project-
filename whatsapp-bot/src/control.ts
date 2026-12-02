@@ -14,6 +14,8 @@ export interface ControlDeps {
   /** sends a private WhatsApp message; resolves false when it could not be sent */
   direct: (jid: string, text: string) => Promise<boolean>;
   connection: () => string;
+  /** a window or notification on the computer the bot runs on, for alerts that cannot wait */
+  desktop?: (title: string, text: string) => void;
   /** writes one post from an instruction and sends it right away (the website's "send now") */
   sendNow?: (channelId: string, prompt: string) => Promise<{ text: string } | { error: string }>;
 }
@@ -37,13 +39,14 @@ export class Control {
   // ---- alerts ---------------------------------------------------------------
 
   /** Sends an alert by push notification and by WhatsApp, at most once per `everyMs` for the same key. */
-  async alert(key: string, text: string, everyMs = 6 * HOUR): Promise<void> {
+  async alert(key: string, text: string, everyMs = 6 * HOUR, opts: { desktop?: boolean } = {}): Promise<void> {
     const { store } = this.d;
     const now = this.d.now();
     const last = store.getNumber(`alert:${key}`) ?? 0;
     if (now - last < everyMs) return;
     store.set(`alert:${key}`, String(now));
     logger.warn({ key }, `ALERT: ${text}`);
+    if (opts.desktop) this.d.desktop?.("הבוט של וואטסאפ", text);
     await this.push("התראה מהבוט", text);
     const owner = store.get("owner_chat_jid");
     if (owner) await this.d.direct(owner, `⚠️ ${text}`);

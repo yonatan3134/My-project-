@@ -251,8 +251,20 @@ function render() {
   else if (!s.linked) wa = (s.linkError ? '<p style="color:var(--bad)">' + esc(s.linkError) + "</p>" : "") + (s.botPhone
       ? '<p class="hint">הבוט עוד לא מחובר. לוחצים, ומקבלים קוד של 8 תווים להקליד בטלפון של הבוט.</p><button id="linkBtn">לקבל קוד חיבור</button>'
       : '<p class="hint">קודם ממלאים למטה את המספר של הבוט ושומרים.</p>');
-  else wa = pill(false, "מתחבר...") + ' <span class="hint">' + esc(s.connection) + "</span>";
+  else wa = pill(false, "מתחבר מחדש...") + (s.waProblem ? '<p class="hint">' + esc(s.waProblem) + "</p>" : ' <span class="hint">' + esc(s.connection) + "</span>");
+  const ph = s.phone;
+  if (s.connection === "open" && ph && ph.days !== null) {
+    const late = ph.days >= ph.warnDays;
+    wa += '<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)"><span class="pill ' + (late ? "bad" : ph.days >= 7 ? "warn" : "ok") + '">📱 הטלפון של מספר הבוט: ' + (ph.days === 0 ? "פעיל היום" : "נראה פעיל לפני " + ph.days + " ימים") + "</span>" +
+      '<p class="hint">וואטסאפ מנתקת את הבוט אם הטלפון של מספר הבוט לא מתחבר לוואטסאפ ' + ph.limitDays + " יום. משאירים אותו דלוק, בטעינה ועם וויפיי, ופותחים בו את וואטסאפ לפחות פעם בשבוע." +
+      (late ? ' <b style="color:var(--bad)">צריך לפתוח אותו עכשיו!</b>' : "") + "</p>" +
+      '<button id="phoneBtn" class="light">✅ פתחתי עכשיו את וואטסאפ בטלפון של הבוט</button></div>';
+  }
+  if (s.lastLogout && !s.linkError) wa += '<p class="hint" style="margin-top:10px">⚠️ הניתוק האחרון (' + new Date(s.lastLogout.at).toLocaleString("he-IL", { day:"numeric", month:"numeric", hour:"2-digit", minute:"2-digit" }) + ", קוד " + esc(String(s.lastLogout.code ?? "?")) + "): " + esc(s.lastLogout.text) + "</p>";
+  if (s.disconnects && s.disconnects.length) wa += '<details id="waLog" style="margin-top:8px"' + (document.querySelector("#waLog[open]") ? " open" : "") + '><summary class="hint">ניתוקים אחרונים (' + s.disconnects.length + ')</summary><div class="hint ltr" style="font-size:12px">' +
+    s.disconnects.map((d) => esc(new Date(d.at).toLocaleString("he-IL", { day:"numeric", month:"numeric", hour:"2-digit", minute:"2-digit" }) + " · " + (d.code ?? "?") + " · " + d.reason)).join("<br>") + "</div></details>";
   $("wa").innerHTML = wa;
+  if ($("phoneBtn")) $("phoneBtn").onclick = async () => { try { await post("/api/phone-seen"); toast("מעולה! הספירה התחילה מחדש"); load(); } catch (e) { toast(e.message); } };
   if ($("linkBtn")) $("linkBtn").onclick = async () => { try { await post("/api/link"); toast("מבקש קוד..."); setTimeout(load, 2500); } catch (e) { toast(e.message); } };
 
   if (!editing) {

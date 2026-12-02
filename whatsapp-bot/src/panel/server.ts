@@ -28,6 +28,8 @@ export interface PanelApi {
   saveSettings(body: Record<string, unknown>): Promise<string | null>;
   saveChannels(body: Record<string, unknown>): Promise<string | null>;
   startLink(): Promise<string | null>;
+  /** the owner opened WhatsApp on the bot number's phone */
+  phoneSeen(): void;
   setPaused(paused: boolean): void;
   setGrowth(on: boolean): void;
   setGradual(on: boolean): void;
@@ -217,6 +219,9 @@ export function startPanel(api: PanelApi, port: number): http.Server {
             break;
           case "/api/shabbat":
             error = api.setShabbat(String(body.id ?? ""), body.on === true);
+            break;
+          case "/api/phone-seen":
+            api.phoneSeen();
             break;
           case "/api/milestones":
             api.setMilestones(body.on === true);
