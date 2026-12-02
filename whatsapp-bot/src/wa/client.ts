@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
-import makeWASocket, { Browsers, DisconnectReason, makeCacheableSignalKeyStore, useMultiFileAuthState, type WAMessage, type WASocket } from "baileys";
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, makeCacheableSignalKeyStore, type WAMessage, type WASocket, type WAVersion } from "baileys";
 import { waLogger, logger } from "../logger.js";
 import { AUTH_DIR, ensureDirs } from "../paths.js";
+import { useSafeAuthState } from "./auth.js";
+import { isFatal, sentFromPhone } from "./reasons.js";
 
 export type WaStatus = "idle" | "connecting" | "open" | "closed" | "logged_out";
 
@@ -19,20 +21,41 @@ function statusCode(err: unknown): number | undefined {
   return (err as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
 }
 
+/** A logout is believed only after this many refusals in a row; one can be a hiccup on WhatsApp's side. */
+const FATAL_STRIKES = 3;
+
+/**
+ * WhatsApp stops accepting old client versions now and then. Ask for the
+ * current one (at most once a day, or right after a refusal) and fall back to
+ * the version built into the library.
+ */
+let versionCache: { at: number; version: WAVersion | undefined } | null = null;
+async function currentVersion(force: boolean): Promise<WAVersion | undefined> {
+  if (!force && versionCache && Date.now() - versionCache.at < 24 * 3_600_000) return versionCache.version;
+  const r = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  const version = r?.isLatest ? r.version : versionCache?.version;
+  versionCache = { at: Date.now(), version };
+  return version;
+}
+
 /**
  * Keeps one WhatsApp connection alive: saves the session to disk, reconnects
  * with a growing delay, and reports when the account has been logged out and
  * a person has to link it again.
  *
- * Events: "socket" (WASocket), "open", "close" (reason), "logged_out" (reason),
- * "qr" (string), "pairing_code" (string), "message" (WAMessage).
+ * Events: "socket" (WASocket), "open", "close" (reason, code), "logged_out" (reason, code),
+ * "qr" (string), "pairing_code" (string), "message" (WAMessage), "phone_active".
  */
 export class WaClient extends EventEmitter {
   sock: WASocket | null = null;
   status: WaStatus = "idle";
   lastOpenAt = 0;
   lastCloseAt = 0;
+  lastCloseCode: number | undefined;
+  lastCloseReason = "";
   private attempt = 0;
+  private strikes = 0;
+  private refreshVersion = false;
   private stopped = false;
   private timer: NodeJS.Timeout | null = null;
 
@@ -81,8 +104,12 @@ export class WaClient extends EventEmitter {
   private async connect(): Promise<void> {
     if (this.stopped) return;
     this.status = "connecting";
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const { state, saveCreds } = await useSafeAuthState(AUTH_DIR);
+    const version = await currentVersion(this.refreshVersion);
+    this.refreshVersion = false;
+    if (this.stopped) return;
     const sock = makeWASocket({
+      ...(version ? { version } : {}),
       auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, waLogger) },
       logger: waLogger,
       browser: Browsers.ubuntu("Chrome"),
@@ -95,9 +122,10 @@ export class WaClient extends EventEmitter {
     let pairingRequested = false;
     this.emit("socket", sock);
 
-    sock.ev.on("creds.update", () => void saveCreds());
+    sock.ev.on("creds.update", () => void saveCreds().catch((err: Error) => logger.error({ err: err.message }, "could not save the WhatsApp session")));
 
     sock.ev.on("messages.upsert", ({ messages, type }) => {
+      if (messages.some((m) => sentFromPhone(m.key))) this.emit("phone_active");
       if (type !== "notify") return;
       for (const m of messages) this.emit("message", m as WAMessage);
     });
@@ -109,7 +137,7 @@ export class WaClient extends EventEmitter {
       if (qr) {
         if (!this.opts.allowLinking) {
           // The bot has no saved session. Do not sit in a QR loop; a person has to run the link step.
-          this.loggedOut("the bot is not linked to a WhatsApp account");
+          this.loggedOut("the bot is not linked to a WhatsApp account", 0);
           return;
         }
         if (this.opts.pairingPhone && !sock.authState.creds.registered) {
@@ -128,6 +156,7 @@ export class WaClient extends EventEmitter {
       if (connection === "open") {
         this.status = "open";
         this.attempt = 0;
+        this.strikes = 0;
         this.lastOpenAt = Date.now();
         logger.info("WhatsApp connected");
         this.emit("open");
@@ -137,19 +166,28 @@ export class WaClient extends EventEmitter {
         const code = statusCode(lastDisconnect?.error);
         const reason = `${code ?? "?"} ${lastDisconnect?.error?.message ?? ""}`.trim();
         this.lastCloseAt = Date.now();
+        this.lastCloseCode = code;
+        this.lastCloseReason = reason;
         this.sock = null;
-        if (code === DisconnectReason.loggedOut || code === DisconnectReason.forbidden) {
-          this.loggedOut(reason);
-          return;
+        if (isFatal(code)) {
+          this.strikes++;
+          // while linking there is nothing to protect; a refusal is final
+          if (this.opts.allowLinking || this.strikes >= FATAL_STRIKES) {
+            this.loggedOut(reason, code);
+            return;
+          }
         }
+        if (code === 405) this.refreshVersion = true;
         this.status = "closed";
-        this.emit("close", reason);
+        this.emit("close", reason, code);
         if (this.stopped) return;
         // 515 is WhatsApp asking for an immediate reconnect (normal right after linking).
         // 440 means another device took over this session, so wait longer before taking it back.
         const delay =
           code === DisconnectReason.restartRequired
             ? 500
+            : isFatal(code)
+              ? 20_000
             : code === DisconnectReason.connectionReplaced
               ? 60_000
               : (BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)] ?? 60_000);
@@ -166,12 +204,12 @@ export class WaClient extends EventEmitter {
     });
   }
 
-  private loggedOut(reason: string): void {
+  private loggedOut(reason: string, code: number | undefined): void {
     this.status = "logged_out";
     const sock = this.sock;
     this.sock = null;
     if (sock) void sock.end(undefined).catch(() => {});
     logger.error({ reason }, "WhatsApp session is gone; the bot must be linked again");
-    this.emit("logged_out", reason);
+    this.emit("logged_out", reason, code);
   }
 }

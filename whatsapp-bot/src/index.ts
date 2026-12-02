@@ -23,6 +23,8 @@ import { recordChannelEngagement } from "./engagement.js";
 import { knowledgeFiles } from "./content/knowledge.js";
 import { renderCard } from "./media/cards.js";
 import { WaClient } from "./wa/client.js";
+import { explainDisconnect, PHONE_LIMIT_DAYS, PHONE_WARN_DAYS } from "./wa/reasons.js";
+import { notifyDesktop } from "./notify.js";
 import { DryRunSender, WaSender, type Sender } from "./wa/sender.js";
 
 /** True when a WhatsApp session has been saved (the bot was linked). */
@@ -80,6 +82,7 @@ async function main(): Promise<void> {
   if (!videoAvailable) logger.warn("ffmpeg was not found: video posts will be sent as pictures");
 
   const linkState: { code: string | null; error: string | null } = { code: null, error: null };
+  const port = Number(process.env.PANEL_PORT ?? 80);
   let client: WaClient | null = null;
   let sender: Sender;
   let direct: (jid: string, text: string) => Promise<boolean> = async () => false;
@@ -137,7 +140,28 @@ async function main(): Promise<void> {
     now,
     direct,
     connection: () => (client ? (client.isOpen ? "מחובר ✅" : `לא מחובר (${client.status})`) : "מצב בדיקה (DRY_RUN)"),
+    desktop: (title, text) => notifyDesktop(title, text, `http://127.0.0.1:${port}`),
   });
+
+  // ---- the WhatsApp link: why it drops, and the phone that keeps it alive ----
+
+  /** the last disconnects with their codes, so the website can show what happened */
+  function recordDisconnect(code: number | undefined, reason: string): void {
+    let list: { at: number; code: number | null; reason: string }[] = [];
+    try {
+      list = JSON.parse(store.get("wa:closes") ?? "[]") as typeof list;
+    } catch {
+      list = [];
+    }
+    list.unshift({ at: now(), code: code ?? null, reason: reason.slice(0, 120) });
+    store.set("wa:closes", JSON.stringify(list.slice(0, 12)));
+  }
+
+  /** WhatsApp logs the bot out when the bot number's phone has not connected for 14 days */
+  function phoneSeen(force = false): void {
+    const last = store.getNumber("phone_seen_at") ?? 0;
+    if (force || now() - last > 10 * MINUTE) store.set("phone_seen_at", String(now()));
+  }
 
   // ---- WhatsApp events ------------------------------------------------------
 
@@ -177,12 +201,21 @@ async function main(): Promise<void> {
     client.on("message", (m: WAMessage) => {
       void control.handleMessage(m).catch((err: Error) => logger.error({ err: err.message }, "command failed"));
     });
-    client.on("logged_out", (reason: string) => {
+    client.on("close", (reason: string, code: number | undefined) => recordDisconnect(code, reason));
+    client.on("phone_active", () => phoneSeen());
+    client.on("logged_out", (reason: string, code: number | undefined) => {
       void (async () => {
+        recordDisconnect(code, reason);
+        store.set("wa:logout", JSON.stringify({ at: now(), code: code ?? null, reason }));
         store.event(now(), "error", "logged_out", reason);
         clearSession();
-        linkState.error = "וואטסאפ ניתקה את הבוט. צריך לחבר אותו מחדש.";
-        await control.alert("logged_out", `הבוט התנתק מוואטסאפ (${reason}). נכנסים לאתר ההגדרות ולוחצים "לקבל קוד חיבור".`, HOUR);
+        linkState.error = `וואטסאפ ניתקה את הבוט. ${explainDisconnect(code)}`;
+        await control.alert(
+          "logged_out",
+          `הבוט התנתק מוואטסאפ. ${explainDisconnect(code)}\nכדי לחבר מחדש: נכנסים לאתר ההגדרות ולוחצים "לקבל קוד חיבור".`,
+          HOUR,
+          { desktop: true },
+        );
       })();
     });
     await client.start();
@@ -278,6 +311,21 @@ async function main(): Promise<void> {
           lastProblemSync = now();
           await syncChannels(HOUR); // follower counts and admin status, fresh every hour
         }
+        if (client?.isOpen) {
+          const seen = store.getNumber("phone_seen_at");
+          if (seen === null) phoneSeen(true);
+          else {
+            const days = Math.floor((now() - seen) / (24 * HOUR));
+            if (days >= PHONE_WARN_DAYS) {
+              await control.alert(
+                "phone_idle",
+                `📱 כבר ${days} ימים לא ראיתי שהטלפון של מספר הבוט פעיל. וואטסאפ מנתקת את הבוט אם הטלפון לא מתחבר ${PHONE_LIMIT_DAYS} יום. פותחים עכשיו את וואטסאפ בטלפון של הבוט (עם אינטרנט), ואז לוחצים באתר "פתחתי".`,
+                24 * HOUR,
+                { desktop: true },
+              );
+            }
+          }
+        }
         if (client && !client.isOpen && client.status !== "logged_out" && now() - Math.max(client.lastOpenAt, startedAt) > 10 * MINUTE) {
           await control.alert("disconnected", "הבוט לא מצליח להתחבר לוואטסאפ כבר יותר מ-10 דקות. הוא ממשיך לנסות.", HOUR);
         }
@@ -299,7 +347,6 @@ async function main(): Promise<void> {
 
   let linker: WaClient | null = null;
   let stopWatching: (() => void) | null = null;
-  const port = Number(process.env.PANEL_PORT ?? 80);
   if (process.env.PANEL !== "0") {
     startPanel(
       {
@@ -332,6 +379,27 @@ async function main(): Promise<void> {
             knowledgeFiles: knowledgeFiles(),
             videos: library.list().map((v) => ({ id: v.id, name: v.name, credit: v.credit, target: v.target, status: v.status, error: v.error, seconds: v.seconds, posted: v.posted })),
             milestones: store.get("milestones") !== "0",
+            phone: (() => {
+              const seen = store.getNumber("phone_seen_at");
+              return { days: seen === null ? null : Math.floor((now() - seen) / (24 * HOUR)), warnDays: PHONE_WARN_DAYS, limitDays: PHONE_LIMIT_DAYS };
+            })(),
+            // why the link is down right now, and the recent history, for a screenshot
+            waProblem: client && !client.isOpen && client.lastCloseAt > 0 ? explainDisconnect(client.lastCloseCode) : "",
+            lastLogout: (() => {
+              try {
+                const l = JSON.parse(store.get("wa:logout") || "null") as { at: number; code: number | null; reason: string } | null;
+                return l ? { at: l.at, text: explainDisconnect(l.code ?? undefined), code: l.code } : null;
+              } catch {
+                return null;
+              }
+            })(),
+            disconnects: (() => {
+              try {
+                return JSON.parse(store.get("wa:closes") ?? "[]") as unknown[];
+              } catch {
+                return [];
+              }
+            })(),
             events: loadEvents(),
             // a message scheduled for many channels is shown once
             scheduled: [...store.scheduledList(500).reduce((groups, r) => {
@@ -469,6 +537,8 @@ async function main(): Promise<void> {
           l.on("open", () => {
             clearTimeout(give);
             linkState.code = null;
+            phoneSeen(true); // the phone was just used to link
+            store.set("wa:logout", "");
             logger.info("linked to WhatsApp, restarting");
             // give the library a moment to save the session, then start normally
             setTimeout(() => void l.stop().then(restartSoon), 6000);
@@ -582,6 +652,7 @@ async function main(): Promise<void> {
           return null;
         },
         setMilestones: (on) => store.set("milestones", on ? "1" : "0"),
+        phoneSeen: () => phoneSeen(true),
         recheck: () => {
           store.db.prepare("UPDATE channels SET resolved_at = 0").run();
           lastProblemSync = 0;
