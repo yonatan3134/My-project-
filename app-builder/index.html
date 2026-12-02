@@ -71,18 +71,22 @@ dialog .switch { display: flex; gap: 8px; align-items: center; font-weight: 700;
 .codes { max-height: 180px; overflow: auto; font-size: .85rem; display: grid; gap: 4px; }
 .codes div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--soft); border-radius: 8px; }
 .codes .used { opacity: .5; text-decoration: line-through; }
-.ai-engine select { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 6px; background: var(--soft); }
-.ai-engine .btn-ghost { font-size: .88rem; max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
-#deviceDialog .models { display: grid; gap: 6px; margin-bottom: 10px; }
-#deviceDialog label { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; cursor: pointer; }
-#deviceDialog label:has(input:checked) { border-color: var(--pri); background: var(--soft); }
-#deviceDialog label small { color: var(--muted); }
-#deviceDialog label > span:not(.tag) { flex: 1; min-width: 0; line-height: 1.35; }
-#deviceDialog label input { flex: none; }
-#deviceDialog label .tag { margin-inline-start: auto; font-size: .78rem; color: var(--pri); font-weight: 700; white-space: nowrap; }
-#deviceDialog .bar { height: 10px; border-radius: 99px; background: var(--soft); overflow: hidden; margin: 6px 0; }
-#deviceDialog .bar div { height: 100%; width: 0; background: linear-gradient(90deg, var(--pri), var(--pri2)); transition: width .3s; }
-#deviceDialog .who { direction: rtl; text-align: right; font-weight: 400; }
+.ai-engine { align-items: center; }
+.ai-engine .team { font-weight: 700; font-size: .88rem; cursor: help; }
+.ai-engine .left { flex: 1; font-size: .85rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-engine .btn-ghost { font-size: .88rem; }
+.usage { height: 10px; border-radius: 99px; background: var(--soft); overflow: hidden; margin: 4px 0 2px; }
+.usage div { height: 100%; width: 0; background: linear-gradient(90deg, var(--pri), var(--pri2)); }
+.packs { display: flex; gap: 6px; flex-wrap: wrap; }
+.packs label { flex: 1; display: flex; gap: 6px; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 12px; padding: 8px; cursor: pointer; font-weight: 700; }
+.packs label:has(input:checked) { border-color: var(--pri); background: var(--soft); }
+.packs input { width: auto; }
+.reqs { max-height: 220px; overflow: auto; font-size: .85rem; display: grid; gap: 6px; }
+.reqs > div { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 6px 8px; background: var(--soft); border-radius: 10px; }
+.reqs .who { margin: 0; font-weight: 700; direction: ltr; }
+.reqs .done { opacity: .55; }
+.badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--bad); color: #fff; font-size: .75rem; font-weight: 700; text-align: center; }
+.badge:empty { display: none; }
 .ai-offer { align-self: flex-end; border: none; border-radius: 999px; padding: 8px 16px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--pri), var(--pri2)); box-shadow: var(--shadow); }
 .msg.err { align-self: stretch; background: #ffe5e6; color: #8a1c20; }
 .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 5px 11px; font-size: .88rem; }
@@ -167,18 +171,9 @@ nav.mobile { display: none; }
         </div>
       </div>
       <div class="ai-engine" id="aiEngine" hidden>
-        <select id="aiLevel" aria-label="רמת ה-AI" title="רגיל: מהיר וללא הגבלה · אולטרה: ה-AI החינמי הכי חזק, 5 ביום · משודרג: בתשלום עם קרדיטים">
-          <option value="normal">⚡ רגיל</option>
-          <option value="ultra">🚀 אולטרה</option>
-          <option value="premium">⭐ משודרג</option>
-        </select>
-        <select id="aiWhere" aria-label="איפה ה-AI רץ">
-          <option value="auto">🔀 אוטומטי</option>
-          <option value="cloud">☁️ בענן</option>
-          <option value="device">📱 במכשיר</option>
-        </select>
-        <button class="btn-ghost" id="deviceBtn">📱 AI במכשיר</button>
-        <button class="btn-ghost premium" id="premiumBtn" title="AI משודרג: המודל הכי חזק, בתשלום">⭐ משודרג</button>
+        <span class="team" title="🧠 מתכנן · 🎨 צייר · 👷 4 בונים במקביל · ⚖️ שופט · 🔍 2 בודקים · 🔧 מתקן">✨ צוות של 10 מודלים</span>
+        <span class="left" id="msgLeft"></span>
+        <button class="btn-ghost premium" id="buyBtn" title="עוד הודעות">⭐ עוד הודעות <span class="badge" id="adminBadge"></span></button>
       </div>
       <div class="chat" id="chat"></div>
       <div class="composer">
@@ -243,10 +238,25 @@ nav.mobile { display: none; }
 
 <dialog id="creditsDialog">
   <button class="close" id="creditsClose" title="סגור" aria-label="סגור">✕</button>
-  <h3>⭐ AI משודרג</h3>
-  <p class="note">המודל הכי חזק שיש לנו, למשחקים מושקעים במיוחד. כל בנייה עולה קרדיט אחד, וההמשכים והתיקונים האוטומטיים שלה כלולים. אם ה-AI לא מצליח להתחיל, הקרדיט חוזר.</p>
+  <h3>⭐ עוד הודעות</h3>
+  <p class="note">כל אחד מקבל בחינם <b id="dailyMsgs">3</b> הודעות ביום, ועד <b id="sharePct">10%</b> מכל ה-AI של היום (בנייה עם הצוות המלא לוקחת יותר מהודעה פשוטה). כשזה נגמר, אפשר לקנות חבילת הודעות: הן לא נגמרות בסוף היום ואין להן מגבלה.</p>
   <p class="who" id="creditsBalance"></p>
-  <label class="switch"><input type="checkbox" id="premiumOn"> להשתמש ב-AI המשודרג בבנייה הבאה</label>
+  <div class="usage" title="כמה מהחלק שלך ב-AI של היום כבר השתמשת"><div id="usageBar"></div></div>
+  <p class="note" id="usageText"></p>
+  <h4>🛒 לקנות חבילה</h4>
+  <p class="note" id="buyText"></p>
+  <form id="buyForm">
+    <div class="packs">
+      <label><input type="radio" name="pack" value="10" checked> 10</label>
+      <label><input type="radio" name="pack" value="30"> 30</label>
+      <label><input type="radio" name="pack" value="100"> 100</label>
+    </div>
+    <input id="buyNote" maxlength="300" placeholder="הערה למנהל (למשל: שילמתי בביט, השם שלי...)">
+    <button class="btn" type="submit">📩 שלח בקשה למנהל</button>
+  </form>
+  <p class="err" id="buyErr"></p>
+  <p class="ok" id="buyOk"></p>
+  <div id="myRequests" class="reqs"></div>
   <h4>🎟️ יש לך קוד?</h4>
   <form id="redeemForm" class="row-form">
     <input id="redeemCode" placeholder="XXXX-XXXX-XXXX" autocomplete="off" dir="ltr">
@@ -254,45 +264,39 @@ nav.mobile { display: none; }
   </form>
   <p class="err" id="redeemErr"></p>
   <p class="ok" id="redeemOk"></p>
-  <p class="note" id="buyText"></p>
-  <button class="btn-ghost" id="adminOpen" hidden>🛠️ ניהול קודים</button>
+  <button class="btn-ghost" id="adminOpen" hidden>🛠️ ניהול <span class="badge" id="adminBadge2"></span></button>
 </dialog>
 
 <dialog id="adminDialog">
   <button class="close" id="adminClose" title="סגור" aria-label="סגור">✕</button>
-  <h3>🛠️ ניהול קרדיטים</h3>
-  <p class="note">רק אתה רואה את זה. השרת בודק שאתה המנהל, אז אף אחד אחר לא יכול ליצור קודים גם אם ישנה את האתר.</p>
+  <h3>🛠️ ניהול</h3>
+  <p class="note">רק אתה רואה את זה. השרת בודק שאתה המנהל, אז אף אחד אחר לא יכול לאשר קניות או ליצור קודים גם אם ישנה את האתר.</p>
+  <h4>🛎️ בקשות קנייה</h4>
+  <div id="requestsList" class="reqs"></div>
+  <h4>📊 היום</h4>
+  <p class="note" id="usageToday"></p>
+  <form id="limitsForm" class="row-form">
+    <label>הודעות חינם ביום <input type="number" id="limitMsgs" min="0" max="100"></label>
+    <label>מכסת AI יומית (טוקנים) <input type="number" id="limitCapacity" min="10000" step="100000"></label>
+    <button class="btn" type="submit">שמור</button>
+  </form>
   <h4>יצירת קודים למכירה</h4>
   <form id="codesForm" class="row-form">
     <label>כמה קודים <input type="number" id="codesCount" value="1" min="1" max="50"></label>
-    <label>קרדיטים לקוד <input type="number" id="codesCredits" value="5" min="1" max="200"></label>
+    <label>הודעות לקוד <input type="number" id="codesCredits" value="10" min="1" max="200"></label>
     <input id="codesNote" placeholder="הערה (למשל: נמכר לדני)">
     <button class="btn" type="submit">צור</button>
   </form>
   <pre id="codesOut" dir="ltr"></pre>
-  <h4>לתת קרדיטים לפי מייל</h4>
+  <h4>לתת הודעות לפי מייל</h4>
   <form id="giveForm" class="row-form">
     <input id="giveEmail" type="email" placeholder="email@example.com" dir="ltr">
-    <input id="giveCredits" type="number" value="5">
+    <input id="giveCredits" type="number" value="10">
     <button class="btn" type="submit">תן</button>
   </form>
   <p class="ok" id="adminMsg"></p>
   <h4>קודים אחרונים</h4>
   <div id="codesList" class="codes"></div>
-</dialog>
-
-<dialog id="deviceDialog">
-  <button class="close" id="deviceClose" title="סגור" aria-label="סגור">✕</button>
-  <h3>📱 AI במכשיר שלך</h3>
-  <p class="note">מודל AI בקוד פתוח (Qwen) יורד פעם אחת לדפדפן ורץ אצלך: בחינם, בלי התחברות, וגם בלי אינטרנט. צריך מכשיר חזק. ההורדה הראשונה גדולה, אז עדיף להוריד ב-WiFi.</p>
-  <p class="who" id="deviceSupport"></p>
-  <div class="models" id="deviceModels"></div>
-  <div class="bar" id="deviceBar" hidden><div></div></div>
-  <p class="ok" id="deviceMsg"></p>
-  <div class="links">
-    <button class="btn" id="deviceLoad">⬇️ הורד והפעל</button>
-    <button class="link btn-danger" id="deviceRemove">🗑️ מחק מהמכשיר</button>
-  </div>
 </dialog>
 
 <dialog id="authDialog">

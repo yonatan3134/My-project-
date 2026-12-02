@@ -5,7 +5,7 @@ create table if not exists public.ai_jobs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users (id) on delete cascade,
   project_id text not null,
-  level text not null default 'normal',          -- normal | ultra | premium
+  level text not null default 'free',            -- free (today's messages) | paid (a bought message)
   mode text not null default 'single',           -- team (plan + 3 builders) | single | patch (a fix as small changes)
   fix boolean not null default false,            -- an automatic fix after the game hit errors
   prompt text not null,

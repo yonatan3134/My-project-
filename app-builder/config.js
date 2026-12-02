@@ -4,5 +4,6 @@
 export const SUPABASE_URL = 'https://wkyytywpibqkhyysfrfy.supabase.co';
 export const SUPABASE_KEY = 'sb_publishable_zapBMHmGuMYUgI0BwkQ-uA_qXaz9Pdw';
 
-// Shown in the "buy premium credits" window: how people can buy a code from you.
-export const PREMIUM_BUY_TEXT = 'כדי לקנות קרדיטים ל-AI המשודרג, פנו למנהל האתר ותקבלו קוד.';
+// Shown in the "more messages" window: how people pay you for a message pack (write your own way to pay here).
+// After they pay and send a request, you approve it in ⭐ → 🛠️ ניהול and the messages are added to them.
+export const PREMIUM_BUY_TEXT = 'בוחרים חבילה ושולחים בקשה. המנהל יאשר אותה אחרי התשלום, וההודעות יתווספו לחשבון שלכם לבד.';

@@ -5,8 +5,7 @@ import { assist } from './assistant.js';
 import { TEMPLATES } from './templates.js';
 import { createCloud, errorText } from './cloud.js';
 import { PREMIUM_BUY_TEXT } from './config.js';
-import { createAI, withAssets, splitAssets, parseAnswer, withReporter, testRun } from './ai.js';
-import { DEVICE_MODELS, deviceSupport, isDownloaded, load as loadDeviceModel, remove as removeDeviceModel, modelInfo } from './device-ai.js';
+import { createAI, withAssets, splitAssets, withReporter, testRun } from './ai.js';
 
 const PROJECTS_STORE = 'appBuilder.projects';
 const CURRENT_STORE = 'appBuilder.current';
@@ -57,7 +56,6 @@ const cloud = createCloud({
 });
 const ai = createAI(cloud);
 let aiMode = !!ai && store.get('appBuilder.aiMode2', true);
-let aiAbort = null;
 const userKey = (base) => (cloud?.user ? base + '.' + cloud.user.id : base);
 const normalize = (p) => ({ mode: p.blocks ? 'blocks' : 'code', messages: [], updated: 0, ...p });
 const readLocal = () => store.get(userKey(PROJECTS_STORE), []).map(normalize);
@@ -204,7 +202,7 @@ function renderChat() {
   const w = document.createElement('div');
   w.className = 'msg bot welcome';
   w.innerHTML = aiMode
-    ? '<b>✨ מצב AI</b>תאר כל משחק, אפליקציה או אתר שבא לך. ה-AI כותב את הקוד ומצייר את הגרפיקה, ואחר כך אפשר לבקש ממנו שינויים. כדי להתחיל משהו חדש לוחצים ➕ חדש.'
+    ? '<b>✨ מצב AI</b>תאר כל משחק, אפליקציה או אתר שבא לך. צוות של 10 מודלי AI בונה אותו יחד: מתכנן, צייר, 4 בונים, שופט, 2 בודקים ומתקן. אחר כך אפשר לבקש שינויים. יש 3 הודעות בחינם כל יום. כדי להתחיל משהו חדש לוחצים ➕ חדש.'
     : '<b>🧩 תבניות מוכנות</b>כאן אני בונה מבלוקים, בלי אינטרנט, מתוך תבניות מוכנות של משחקים ואתרים. אחר כך אפשר לגרור בלוקים ולשנות הכל. כדי לבנות כל דבר שתדמיינו, עם ציורים, עברו ל-✨ AI.';
   const chips = document.createElement('div');
   chips.className = 'chips';
@@ -283,43 +281,37 @@ function offerAI(text) {
   els.chat.scrollTop = els.chat.scrollHeight;
 }
 
-// ---------- AI: Claude writes the code, an image AI draws the pictures ----------
+// ---------- AI: a team of ten models builds on the server ----------
 const PHASES = {
-  thinking: '🤔 ה-AI חושב על התכנון...',
-  thinkingPremium: '⭐ ה-AI המשודרג חושב לעומק... (בנייה משודרגת לוקחת 2–5 דקות)',
+  thinking: '🤔 ה-AI חושב...',
+  planning: '🧠 המתכנן (gpt-oss) מתכנן את המשחק: שליטה, מסכים, ניקוד וציורים...',
   writing: '✍️ כותב קוד',
-  continuing: '✍️ ממשיך לכתוב...',
-  drawing: '🎨 מסיים לצייר...',
-  checking: '🔍 בודק את הקוד ומתקן בעיות...',
-  fixing: '🔧 מתקן את השגיאה...',
+  fixing: '🔧 המתקן מתקן את השגיאה...',
+  judging: '⚖️ השופט (Llama 4) משווה בין הגרסאות ובוחר את הכי טובה...',
+  reading: '🔍 קורא את הקוד ובודק אותו...',
+  checking: '🔧 המתקן (GLM 4.7) מתקן את מה שנמצא...',
   saving: '💾 שומר את המשחק בפרויקט...',
+  drawing: '🎨 הצייר (FLUX) מסיים לצייר...',
   done: '✅ מוכן!',
 };
 
-function progressBubble(server = false) {
+function progressBubble() {
   const div = document.createElement('div');
   div.className = 'msg bot ai-progress';
   div.innerHTML = '<div class="ai-status"></div><div class="ai-message"></div><div class="ai-images"></div><div class="ai-hint"></div>';
-  if (server) div.querySelector('.ai-hint').textContent = '☁️ הבנייה רצה בשרת: אפשר לסגור את האפליקציה, והמשחק יישמר בפרויקט לבד.';
+  div.querySelector('.ai-hint').textContent = '☁️ הבנייה רצה בשרת: אפשר לסגור את האפליקציה, והמשחק יישמר בפרויקט לבד.';
   els.chat.append(div);
   return div;
 }
 
+const stateIcon = (m) => m.state === 'failed' ? '❌' : m.state === 'slow' ? '🐢' : m.state === 'done' ? '✅' : m.state === 'waiting' ? '⏳' : (m.lines || 0) + ' שורות';
+
 function showProgress(bubble, p) {
-  const lines = p.lines || (p.html ? p.html.split('\n').length : 0);
-  const who = {
-    claude: '⭐ Claude', 'cloudflare-premium': '⭐ משודרג', 'cloudflare-top': '⭐ משודרג', 'groq-premium': '⭐ משודרג',
-    'groq-ultra': '🚀 אולטרה', 'cloudflare-ultra': '🚀 אולטרה', team: '🚀 צוות', 'groq-qwen': 'Qwen 3.8', 'cloudflare-qwen': 'Qwen 3.8', 'groq-oss': 'gpt-oss', 'cloudflare-oss': 'gpt-oss', cloudflare: 'Cloudflare', cerebras: 'Cerebras', groq: 'Groq',
-    openrouter: 'OpenRouter', mistral: 'Mistral', github: 'GitHub', gemini: 'Gemini', pollinations: 'Pollinations', device: 'במכשיר',
-  }[p.provider];
-  bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && lines
-    ? `${PHASES.writing}${who ? ' (' + who + ')' : ''}... ${lines} שורות`
-    : p.phase === 'planning' ? '🧠 מודל 1 מתכנן את המשחק: שליטה, מסכים, ניקוד וציורים...'
-    : p.phase === 'team' ? '👷 שלושה מודלים בונים במקביל: ' + (p.team || []).map(m => `${m.label} ${m.state === 'failed' ? '❌' : m.state === 'slow' ? '🐢' : m.state === 'done' ? '✅' : m.state === 'waiting' ? '⏳' : ((m.lines ?? m.text.split('\n').length) + ' שורות')}`).join(' · ')
-    : p.phase === 'judging' ? '🏆 משחק בשלוש הגרסאות ובוחר את הכי טובה...'
-    : p.phase === 'loading'
-      ? `📥 מכין את ה-AI במכשיר... ${p.load ? Math.round(p.load.fraction * 100) + '%' : ''}`
-      : p.phase === 'thinking' && p.premium ? PHASES.thinkingPremium : (PHASES[p.phase] || PHASES.thinking);
+  bubble.querySelector('.ai-status').textContent = p.phase === 'writing' && p.lines
+    ? `${PHASES.writing}... ${p.lines} שורות`
+    : p.phase === 'team' ? `👷 ${p.team.length} בונים במקביל: ` + p.team.map(m => `${m.label} ${stateIcon(m)}`).join(' · ')
+    : p.phase === 'reviewing' ? `🔍 ${p.reviewers.length > 1 ? p.reviewers.length + ' בודקים קוראים' : 'בודק קורא'} את הקוד: ` + p.reviewers.map(m => `${m.label} ${m.state === 'writing' ? '👀' : stateIcon(m)}`).join(' · ')
+    : PHASES[p.phase] || PHASES.thinking;
   bubble.querySelector('.ai-message').textContent = p.message;
   const box = bubble.querySelector('.ai-images');
   for (const [id, img] of Object.entries(p.images)) {
@@ -328,7 +320,7 @@ function showProgress(bubble, p) {
     tile.className = 'ai-img ' + img.status;
     tile.title = img.description + (img.error ? '\n⚠️ ' + img.error : '');
     if (img.status === 'done' && !tile.querySelector('img')) { tile.innerHTML = ''; const im = document.createElement('img'); im.src = img.url; im.alt = id; tile.append(im); }
-    else if (img.status === 'drawing' || img.status === 'waiting') tile.textContent = (img.status === 'waiting' || img.note === 'horde' || img.horde ? '⏳ ' : '🎨 ') + id;
+    else if (img.status === 'drawing' || img.status === 'waiting') tile.textContent = (img.status === 'waiting' || img.horde ? '⏳ ' : '🎨 ') + id;
     else if (img.status === 'failed') tile.textContent = '⚠️ ' + id;
   }
   els.chat.scrollTop = els.chat.scrollHeight;
@@ -337,31 +329,21 @@ function showProgress(bubble, p) {
 // Builds running on the server that this page follows: job id -> { projectId, bubble }
 const following = new Map();
 let starting = false; // a build request is on its way to the server
-const buildingHere = () => starting || !!aiAbort || (!!current && [...following.values()].some(f => f.projectId === current.id));
+const buildingHere = () => starting || (!!current && [...following.values()].some(f => f.projectId === current.id));
 function refreshBusy() {
   const busy = buildingHere();
   $('sendBtn').disabled = busy;
   $('stopBtn').hidden = !busy;
 }
-const setAiBusy = refreshBusy;
 
 async function aiSend(text) {
   if (buildingHere()) return;
-  const premium = premiumOn && !!cloud?.user;
-  const ultra = aiLevel === 'ultra' && !!cloud?.user;
-  if (premium && profile.credits === 0) {
-    addBubble('bot', '⭐ נגמרו לך הקרדיטים ל-AI המשודרג. אפשר להפעיל קוד, או לכבות את ה-AI המשודרג ולהמשיך בחינם.');
-    openCredits();
-    return;
-  }
-  const where = premium ? 'cloud' : aiWhere();
-  const deviceReady = !!device.ready[device.key];
-  if (where === 'device' && !deviceReady) { openDevice(); return; }
-  if (!cloud?.user && !(where === 'auto' && deviceReady)) {
-    addBubble('bot', '👤 כדי להשתמש ב-AI בענן צריך להתחבר (ההרשמה בחינם). אפשר גם להוריד AI למכשיר 📱 ולבנות בלי התחברות.');
+  if (!cloud?.user) {
+    addBubble('bot', '👤 כדי להשתמש ב-AI צריך להתחבר (ההרשמה בחינם).');
     if (cloud) openAuth('login');
     return;
   }
+  if (!navigator.onLine) { addBubble('bot', '📡 אין חיבור לאינטרנט. ה-AI עובד בענן, אז צריך אינטרנט.'); return; }
   els.prompt.value = '';
 
   // Changes go into the current AI/code project; anything else starts a new one, so blocks are never overwritten.
@@ -377,137 +359,25 @@ async function aiSend(text) {
   addBubble('user', text);
   save(target);
 
-  // Signed in and online: the server builds it by itself (the app can close meanwhile).
-  let startNote = '';
-  if (where !== 'device' && cloud?.user && navigator.onLine) {
-    starting = true;
-    refreshBusy();
-    try {
-      await cloud.flush(); // the project, with this message, reaches the cloud before the server writes into it
-      const level = premium ? 'premium' : ultra ? 'ultra' : 'normal';
-      const start = await ai.startJob({ prompt: text, code, assets, projectId: target.id, level });
-      target.jobId = start.job;
-      saveLocalOnly();
-      if (premium) loadProfile();
-      followJob(start.job, target.id);
-      return;
-    } catch (err) {
-      // the server couldn't take it (daily limit...): the AI on this device builds it, if there is one
-      if (where !== 'auto' || !deviceReady || ['no_credits', 'busy'].includes(err.code)) {
-        if (err.code === 'no_credits') setTimeout(openCredits, 300);
-        target.messages.push({ role: 'bot', text: '⚠️ ' + (err.message || err) });
-        addBubble('bot', '⚠️ ' + (err.message || err)).className = 'msg err';
-        save(target);
-        return;
-      }
-      startNote = err.message;
-    } finally {
-      starting = false;
-      refreshBusy();
-    }
-  }
-
-  const bubble = progressBubble();
-  aiAbort = new AbortController();
-  setAiBusy(true);
-  let previewed = false;
-  let shownPictures = 0;
+  // The server builds it by itself (the app can close meanwhile).
+  starting = true;
+  refreshBusy();
   try {
-    const res = await ai.build({
-      prompt: text, code, assets, projectId: target.id, signal: aiAbort.signal,
-      where: startNote ? 'device' : where, deviceKey: device.key, deviceReady, premium, ultra,
-      onProgress: (p) => {
-        showProgress(bubble, p);
-        if (current === target && p.html) els.code.value = p.html;
-        // As soon as the code is complete: save it (nothing is lost if the page closes) and show it.
-        // Then every picture that arrives appears in the game.
-        const codeReady = ['drawing', 'done'].includes(p.phase) && !p.patched;
-        const done = { ...assets };
-        for (const [id, img] of Object.entries(p.images)) if (img.status === 'done') done[id] = img;
-        const pictures = Object.keys(done).length;
-        if (codeReady && (!previewed || pictures > shownPictures)) {
-          const html = parseAnswer(p.text).html;
-          if (html.trim()) {
-            if (!previewed) { target.html = withAssets(html, done); save(target); }
-            previewed = true;
-            shownPictures = pictures;
-            if (current === target) { showInFrame(withAssets(html, done)); setMobileView('preview'); }
-          }
-        }
-      },
-    });
-    target.html = withAssets(res.code, res.assets);
-
-    // Play the game like a player would; if it hits errors, the AI fixes them (up to two rounds).
-    let fixed = 0;
-    let errors = [];
-    for (let round = 1; round <= 2; round++) {
-      bubble.querySelector('.ai-status').textContent = '🧪 בודק את המשחק...';
-      errors = await testRun(target.html, els.frame.getAttribute('sandbox'));
-      if (!errors.length || aiAbort.signal.aborted) break;
-      bubble.querySelector('.ai-status').textContent = `🔧 מצאתי שגיאה ומתקן (${round}/2): ${errors[0].slice(0, 80)}`;
-      const parts = splitAssets(target.html);
-      try {
-        const repair = await ai.build({
-          prompt: `When the page runs and someone starts playing, it throws these JavaScript errors: ${errors.join(' | ')}. Find the cause and fix it. Keep everything else the same.`,
-          code: parts.code, assets: parts.assets, projectId: target.id, signal: aiAbort.signal,
-          // fixes are small patches: the free, fast AI does them even for premium builds
-          where: premium ? 'auto' : where, deviceKey: device.key, deviceReady, fix: true,
-          onProgress: (p) => { if (current === target && p.html) els.code.value = p.html; },
-        });
-        target.html = withAssets(repair.code, repair.assets);
-        fixed = round;
-        errors = [];
-      } catch {
-        break;
-      }
-    }
-    if (fixed && !errors.length) errors = await testRun(target.html, els.frame.getAttribute('sandbox'));
-
-    const title = (res.code.match(/<title>([^<]{1,60})<\/title>/i) || [])[1];
-    if (title && ['פרויקט AI', 'פרויקט חדש'].includes(target.name)) target.name = title.trim();
-    const failed = Object.entries(res.images).filter(([, i]) => i.status === 'failed');
-    let reply = res.message || 'מוכן! ✨';
-    if (startNote) res.note = startNote;
-    if (res.note && res.provider === 'device') reply += `\n📱 הענן לא היה זמין (${res.note}), אז ה-AI שבמכשיר בנה את זה.`;
-    else if (res.note) reply += `\n${res.note}`;
-    if (failed.length) reply += `\n⚠️ ${failed.length > 1 ? failed.length + ' ציורים לא הצליחו' : 'ציור אחד לא הצליח'}, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${failed[0][0]}".`;
-    if (res.cut) reply += '\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש "תמשיך" או גרסה פשוטה יותר.';
-    if (res.pending) {
-      reply += '\n🎨 עוד ציורים בדרך. הם יופיעו במשחק לבד כשיהיו מוכנים.';
-      res.pending.then((later) => {
-        // late pictures: add them to the game as it is now (after any fixes) and save
-        const now = splitAssets(target.html);
-        target.html = withAssets(now.code, { ...now.assets, ...later });
-        save(target);
-        if (current === target) { els.code.value = target.html; showInFrame(target.html); }
-        const note = document.createElement('div');
-        note.className = 'msg bot';
-        note.textContent = '🎨 כל הציורים מוכנים והוספתי אותם למשחק!';
-        els.chat.append(note);
-        els.chat.scrollTop = els.chat.scrollHeight;
-      });
-    }
-    if (fixed && !errors.length) reply += `\n🔧 בדקתי את המשחק ותיקנתי ${fixed > 1 ? 'כמה שגיאות' : 'שגיאה'} שמצאתי.`;
-    else if (errors.length) reply += `\n⚠️ נשארה שגיאה: ${errors[0].slice(0, 100)}. אפשר ללחוץ על "🔧 תקן שגיאה".`;
-    else reply += '\n🧪 בדקתי: המשחק נטען ורץ בלי שגיאות.';
-    target.messages.push({ role: 'bot', text: reply });
-    bubble.querySelector('.ai-status').textContent = PHASES.done;
-    bubble.querySelector('.ai-message').textContent = reply;
-    save(target);
-    if (current === target) { els.code.value = target.html; renderProjects(); showInFrame(target.html); setMobileView('preview'); }
+    await cloud.flush(); // the project, with this message, reaches the cloud before the server writes into it
+    const start = await ai.startJob({ prompt: text, code, assets, projectId: target.id });
+    target.jobId = start.job;
+    saveLocalOnly();
+    followJob(start.job, target.id);
+    loadProfile();
   } catch (err) {
-    const msg = aiAbort?.signal.aborted ? 'הבנייה נעצרה.' : (err.message || String(err));
-    if (err.code === 'no_credits') setTimeout(openCredits, 300);
-    bubble.className = 'msg err';
-    bubble.textContent = '⚠️ ' + msg;
-    target.messages.push({ role: 'bot', text: '⚠️ ' + msg });
+    const msg = '⚠️ ' + (err.message || err);
+    target.messages.push({ role: 'bot', text: msg });
+    addBubble('bot', msg).className = 'msg err';
     save(target);
-    if (current === target && !target.html.trim()) els.code.value = '';
+    if (err.code === 'no_messages') setTimeout(openCredits, 300);
   } finally {
-    aiAbort = null;
-    setAiBusy(false);
-    if (premium) loadProfile();
+    starting = false;
+    refreshBusy();
   }
 }
 
@@ -542,7 +412,7 @@ function showProjectNow(p) {
  */
 async function followJob(jobId, projectId, opts = {}) {
   if (following.has(jobId) || !ai) return;
-  const f = { projectId, bubble: progressBubble(true) };
+  const f = { projectId, bubble: progressBubble() };
   following.set(jobId, f);
   if (current?.id !== projectId) f.bubble.remove(); // it appears when its project is opened
   refreshBusy();
@@ -591,7 +461,7 @@ async function followJob(jobId, projectId, opts = {}) {
     delete p.jobId;
     save(p);
     showProjectNow(p);
-    if (job.level === 'premium') loadProfile();
+    loadProfile();
     return;
   }
   // play it once like a player would
@@ -623,7 +493,7 @@ async function followJob(jobId, projectId, opts = {}) {
   end();
   save(p);
   showProjectNow(p);
-  if (job.level === 'premium') loadProfile();
+  loadProfile();
 }
 
 /** Builds that went on while the app was closed (or that were started on another device). */
@@ -640,136 +510,79 @@ async function resumeJobs() {
   }
 }
 
-// ----- AI on the device -----
-const device = { key: store.get('appBuilder.deviceModel', null), ready: {}, support: null, busy: false };
-const aiWhere = () => $('aiWhere').value;
-
-async function refreshDevice() {
-  device.support = device.support || await deviceSupport();
-  if (!device.key) device.key = device.support.ok ? device.support.recommended : 'strong';
-  if (device.support.ok) for (const m of DEVICE_MODELS) device.ready[m.key] = await isDownloaded(m.key);
-  const m = modelInfo(device.key);
-  $('deviceBtn').textContent = !device.support.ok ? '📱 לא נתמך כאן' : device.ready[device.key] ? `✅ ${m.name}` : '📱 הורד AI למכשיר';
-}
-
-function renderDeviceDialog() {
-  const s = device.support;
-  $('deviceSupport').textContent = !s ? 'בודק את המכשיר...' : s.ok
-    ? `✅ המכשיר תומך ב-WebGPU${s.gpu ? ' (' + s.gpu + ')' : ''}. זיכרון: בערך ${s.memoryGB}GB.`
-    : '❌ ' + s.reason;
-  const box = $('deviceModels');
-  box.innerHTML = '';
-  for (const m of DEVICE_MODELS) {
-    const l = document.createElement('label');
-    const tag = device.ready[m.key] ? '✅ במכשיר' : s?.recommended === m.key ? '⭐ מומלץ לך' : '';
-    l.innerHTML = `<input type="radio" name="deviceModel" value="${m.key}"><span><b></b><br><small></small></span><span class="tag"></span>`;
-    l.querySelector('b').textContent = `${m.label}: ${m.name}`;
-    l.querySelector('small').textContent = `${m.note} · ${m.gb}GB להורדה`;
-    l.querySelector('.tag').textContent = tag;
-    l.querySelector('input').checked = m.key === device.key;
-    l.querySelector('input').onchange = () => { device.key = m.key; store.set('appBuilder.deviceModel', m.key); refreshDevice(); renderDeviceDialog(); };
-    box.append(l);
-  }
-  $('deviceLoad').disabled = !s?.ok || device.busy;
-  $('deviceLoad').textContent = device.ready[device.key] ? '▶️ הפעל עכשיו' : `⬇️ הורד (${modelInfo(device.key).gb}GB) והפעל`;
-  $('deviceRemove').hidden = !device.ready[device.key];
-}
-
-async function openDevice() {
-  $('deviceMsg').textContent = '';
-  renderDeviceDialog();
-  if (!$('deviceDialog').open) $('deviceDialog').showModal();
-  await refreshDevice();
-  renderDeviceDialog();
-}
-
-$('deviceBtn').onclick = openDevice;
-$('deviceClose').onclick = () => $('deviceDialog').close();
-$('deviceLoad').onclick = async () => {
-  device.busy = true;
-  renderDeviceDialog();
-  const bar = $('deviceBar');
-  bar.hidden = false;
-  try {
-    await loadDeviceModel(device.key, ({ fraction, text }) => {
-      bar.firstElementChild.style.width = Math.round(fraction * 100) + '%';
-      $('deviceMsg').textContent = `${Math.round(fraction * 100)}% · ${text.slice(0, 80)}`;
-    });
-    device.ready[device.key] = true;
-    $('deviceMsg').textContent = `✅ ${modelInfo(device.key).name} מוכן במכשיר! עכשיו אפשר לבנות גם בלי אינטרנט.`;
-    if (aiWhere() === 'cloud') { $('aiWhere').value = 'auto'; store.set('appBuilder.aiWhere', 'auto'); }
-  } catch (err) {
-    $('deviceMsg').textContent = '⚠️ ' + (err?.message || err);
-  } finally {
-    device.busy = false;
-    bar.hidden = true;
-    await refreshDevice();
-    renderDeviceDialog();
-  }
-};
-$('deviceRemove').onclick = async () => {
-  if (!confirm(`למחוק את ${modelInfo(device.key).name} מהמכשיר? (אפשר להוריד שוב בכל זמן)`)) return;
-  await removeDeviceModel(device.key);
-  await refreshDevice();
-  renderDeviceDialog();
-};
-$('aiWhere').value = store.get('appBuilder.aiWhere', 'auto');
-$('aiWhere').onchange = () => {
-  store.set('appBuilder.aiWhere', aiWhere());
-  if (aiWhere() === 'device' && !device.ready[device.key]) openDevice();
-};
-
-// ----- premium AI: credits live on the server; this only shows them -----
-const profile = { credits: null, admin: false };
-// AI level: "normal" (fast, unlimited), "ultra" (strongest free AI, a few a day), "premium" (paid credits)
-let aiLevel = store.get('appBuilder.aiLevel', store.get('appBuilder.premium', false) ? 'premium' : 'ultra');
-let premiumOn = aiLevel === 'premium';
-function setLevel(level) {
-  aiLevel = level;
-  premiumOn = level === 'premium';
-  store.set('appBuilder.aiLevel', level);
-  $('aiLevel').value = level;
-  renderPremium();
-}
+// ----- messages: a few free ones a day, and packs people buy. The server counts them; this only shows them. -----
+const profile = { credits: null, admin: false, used: 0, tokens: 0, limits: { daily_messages: 3, daily_capacity: 3000000, user_share: 0.1 } };
 
 async function loadProfile() {
-  if (!cloud?.user) { profile.credits = null; profile.admin = false; renderPremium(); return; }
-  const { data } = await cloud.client.from('profiles').select('premium_credits, is_admin').maybeSingle();
-  profile.credits = data?.premium_credits ?? 0;
-  profile.admin = !!data?.is_admin;
-  renderPremium();
+  if (!cloud?.user) { profile.credits = null; profile.admin = false; renderMessages(); return; }
+  const today = new Date().toISOString().slice(0, 10); // the server's day (UTC)
+  const [{ data: me }, { data: usage }, { data: limits }] = await Promise.all([
+    cloud.client.from('profiles').select('premium_credits, is_admin').maybeSingle(),
+    cloud.client.from('ai_usage').select('kind, count').eq('day', today).in('kind', ['message', 'tokens']),
+    cloud.client.from('ai_settings').select('daily_messages, daily_capacity, user_share').maybeSingle(),
+  ]);
+  profile.credits = me?.premium_credits ?? 0;
+  profile.admin = !!me?.is_admin;
+  profile.used = usage?.find(u => u.kind === 'message')?.count ?? 0;
+  profile.tokens = usage?.find(u => u.kind === 'tokens')?.count ?? 0;
+  if (limits) profile.limits = limits;
+  renderMessages();
+  if (profile.admin) checkRequests();
 }
 
-function renderPremium() {
-  const b = $('premiumBtn');
-  b.textContent = profile.credits == null ? '⭐ קרדיטים' : `⭐ ${profile.credits}`;
-  b.title = 'קרדיטים ל-AI המשודרג: לחצו כדי להפעיל קוד או לקנות';
-  b.classList.toggle('on', premiumOn && !!cloud?.user);
-  $('premiumOn').checked = premiumOn;
-  $('creditsBalance').textContent = profile.credits == null
-    ? 'צריך להתחבר כדי להשתמש ב-AI המשודרג.'
-    : `יש לך ${profile.credits} קרדיטים ⭐`;
+function renderMessages() {
+  const L = profile.limits;
+  const free = Math.max(0, L.daily_messages - profile.used);
+  const share = L.daily_capacity * L.user_share;
+  const pct = share ? Math.min(100, Math.round(profile.tokens / share * 100)) : 0;
+  $('msgLeft').textContent = profile.credits == null ? '👤 התחברו כדי להשתמש ב-AI'
+    : `💬 ${free}/${L.daily_messages} היום` + (pct >= 100 ? ' · נגמר ה-10% של היום' : '') + (profile.credits ? ` · ⭐ ${profile.credits} קנויות` : '');
+  $('msgLeft').title = `השתמשת היום ב-${pct}% מהחלק שלך ב-AI`;
+  $('dailyMsgs').textContent = L.daily_messages;
+  $('sharePct').textContent = Math.round(L.user_share * 100) + '%';
+  $('creditsBalance').textContent = profile.credits == null ? 'צריך להתחבר כדי להשתמש ב-AI.'
+    : `נשארו לך היום ${free} הודעות בחינם${profile.credits ? `, ועוד ${profile.credits} הודעות שקנית ⭐` : ''}.`;
+  $('usageBar').style.width = pct + '%';
+  $('usageText').textContent = profile.credits == null ? '' : `השתמשת היום ב-${pct}% מהחלק שלך ב-AI (${Math.round(L.user_share * 100)}% מכל ה-AI של היום).`;
   $('adminOpen').hidden = !profile.admin;
+}
+
+async function loadMyRequests() {
+  const box = $('myRequests');
+  box.innerHTML = '';
+  const { data } = await cloud.client.from('purchase_requests').select('pack, status, created_at').order('created_at', { ascending: false }).limit(5);
+  for (const r of data || []) {
+    const row = document.createElement('div');
+    if (r.status !== 'pending') row.className = 'done';
+    row.textContent = `${r.pack} הודעות · ${new Date(r.created_at).toLocaleDateString('he-IL')} · ${{ pending: '⏳ מחכה לאישור', approved: '✅ אושר', rejected: '❌ לא אושר' }[r.status] || r.status}`;
+    box.append(row);
+  }
 }
 
 function openCredits() {
   if (!cloud?.user) { openAuth('login'); return; }
-  $('redeemErr').textContent = ''; $('redeemOk').textContent = '';
+  for (const id of ['redeemErr', 'redeemOk', 'buyErr', 'buyOk']) $(id).textContent = '';
   $('buyText').textContent = PREMIUM_BUY_TEXT;
-  renderPremium();
+  renderMessages();
   if (!$('creditsDialog').open) $('creditsDialog').showModal();
   loadProfile();
+  loadMyRequests();
 }
 
-$('premiumBtn').onclick = openCredits;
+$('buyBtn').onclick = openCredits;
 $('creditsClose').onclick = () => $('creditsDialog').close();
-$('premiumOn').onchange = () => setLevel($('premiumOn').checked ? 'premium' : 'ultra');
-$('aiLevel').value = aiLevel;
-$('aiLevel').onchange = () => {
-  const level = $('aiLevel').value;
-  if (level !== 'normal' && !cloud?.user) { $('aiLevel').value = aiLevel; openAuth('login'); return; }
-  setLevel(level);
-  if (level === 'premium' && !profile.credits) openCredits();
+$('buyForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('buyErr').textContent = ''; $('buyOk').textContent = '';
+  const pack = Number(new FormData(e.target).get('pack'));
+  const { error } = await cloud.client.rpc('request_purchase', { p_pack: pack, p_note: $('buyNote').value.trim() });
+  if (error) {
+    $('buyErr').textContent = /too_many/.test(error.message) ? 'כבר יש לך 3 בקשות שמחכות לאישור.' : errorText(error);
+    return;
+  }
+  $('buyOk').textContent = `📩 הבקשה ל-${pack} הודעות נשלחה למנהל. אחרי שהוא יאשר, ההודעות יתווספו לך לבד.`;
+  $('buyNote').value = '';
+  loadMyRequests();
 };
 $('redeemForm').onsubmit = async (e) => {
   e.preventDefault();
@@ -781,15 +594,64 @@ $('redeemForm').onsubmit = async (e) => {
   if (data === -1) $('redeemErr').textContent = 'הקוד לא נכון, או שכבר השתמשו בו.';
   else if (data === -2) $('redeemErr').textContent = 'יותר מדי ניסיונות היום. נסה שוב מחר.';
   else {
-    $('redeemOk').textContent = `✅ הקוד הופעל! יש לך עכשיו ${data} קרדיטים.`;
+    $('redeemOk').textContent = `✅ הקוד הופעל! יש לך עכשיו ${data} הודעות שקנית.`;
     profile.credits = data;
     $('redeemCode').value = '';
-    setLevel('premium');
   }
   loadProfile();
 };
 
 // The owner's screen. The buttons are only a convenience: the database refuses anyone who isn't an admin.
+let knownPending = -1;
+async function checkRequests() {
+  const { data, error } = await cloud.client.rpc('list_purchase_requests');
+  if (error) return [];
+  const pending = (data || []).filter(r => r.status === 'pending');
+  $('adminBadge').textContent = $('adminBadge2').textContent = pending.length || '';
+  // a new request arrived: tell the owner here in the chat
+  if (knownPending >= 0 && pending.length > knownPending) addBubble('bot', `🛎️ בקשת קנייה חדשה: ${pending[0].email} רוצה ${pending[0].pack} הודעות. אפשר לאשר ב-⭐ ← 🛠️ ניהול.`);
+  else if (knownPending < 0 && pending.length) addBubble('bot', `🛎️ יש ${pending.length} בקשות קנייה שמחכות לאישור שלך (⭐ ← 🛠️ ניהול).`);
+  knownPending = pending.length;
+  return data || [];
+}
+setInterval(() => { if (profile.admin) checkRequests(); }, 120000);
+
+async function loadAdmin() {
+  const list = await checkRequests();
+  const box = $('requestsList');
+  box.innerHTML = '';
+  if (!list.length) box.textContent = 'אין בקשות עדיין.';
+  for (const r of list.slice(0, 30)) {
+    const row = document.createElement('div');
+    if (r.status !== 'pending') row.className = 'done';
+    const who = document.createElement('p'); who.className = 'who'; who.textContent = r.email;
+    const what = document.createElement('span');
+    what.textContent = `${r.pack} הודעות · ${new Date(r.created_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}${r.note ? ' · ' + r.note : ''}${r.status !== 'pending' ? (r.status === 'approved' ? ' · ✅' : ' · ❌') : ''}`;
+    row.append(who, what);
+    if (r.status === 'pending') {
+      for (const [label, approve] of [['✅ אשר', true], ['❌ דחה', false]]) {
+        const b = document.createElement('button');
+        b.className = approve ? 'btn' : 'btn-ghost btn-danger';
+        b.textContent = label;
+        b.onclick = async () => {
+          b.disabled = true;
+          const { data, error } = await cloud.client.rpc('decide_purchase', { p_id: r.id, p_approve: approve });
+          $('adminMsg').textContent = error ? '⚠️ ' + errorText(error) : approve ? `✅ ${r.email} קיבל ${r.pack} הודעות (יש לו עכשיו ${data}).` : '❌ הבקשה נדחתה.';
+          loadAdmin();
+        };
+        row.append(b);
+      }
+    }
+    box.append(row);
+  }
+  const { data: u } = await cloud.client.rpc('usage_today');
+  const t = u?.[0];
+  const L = profile.limits;
+  if (t) $('usageToday').textContent = `${t.builds} בניות, ${t.messages} הודעות, ${t.users} משתמשים. ה-AI שנוצל היום: ${Number(t.tokens).toLocaleString('he-IL')} טוקנים, ${Math.round(t.tokens / L.daily_capacity * 100)}% מהמכסה היומית (${Number(L.daily_capacity).toLocaleString('he-IL')}). כל משתמש יכול עד ${Math.round(L.user_share * 100)}%.`;
+  $('limitMsgs').value = L.daily_messages;
+  $('limitCapacity').value = L.daily_capacity;
+  loadCodes();
+}
 async function loadCodes() {
   const { data, error } = await cloud.client.rpc('list_codes');
   const box = $('codesList');
@@ -804,8 +666,15 @@ async function loadCodes() {
     box.append(row);
   }
 }
-$('adminOpen').onclick = () => { $('adminMsg').textContent = ''; $('codesOut').textContent = ''; $('adminDialog').showModal(); loadCodes(); };
+$('adminOpen').onclick = () => { $('adminMsg').textContent = ''; $('codesOut').textContent = ''; $('adminDialog').showModal(); loadAdmin(); };
 $('adminClose').onclick = () => $('adminDialog').close();
+$('limitsForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const { error } = await cloud.client.rpc('set_ai_settings', { p_messages: +$('limitMsgs').value, p_capacity: +$('limitCapacity').value });
+  $('adminMsg').textContent = error ? '⚠️ ' + errorText(error) : '✅ נשמר.';
+  await loadProfile();
+  loadAdmin();
+};
 $('codesForm').onsubmit = async (e) => {
   e.preventDefault();
   const { data, error } = await cloud.client.rpc('create_codes', { p_count: +$('codesCount').value, p_credits: +$('codesCredits').value, p_note: $('codesNote').value.trim() || null });
@@ -815,7 +684,7 @@ $('codesForm').onsubmit = async (e) => {
 $('giveForm').onsubmit = async (e) => {
   e.preventDefault();
   const { data, error } = await cloud.client.rpc('give_credits', { p_email: $('giveEmail').value.trim(), p_credits: +$('giveCredits').value });
-  $('adminMsg').textContent = error ? '⚠️ ' + (/no_such_user/.test(error.message) ? 'אין משתמש עם המייל הזה' : errorText(error)) : `✅ עכשיו יש לו ${data} קרדיטים`;
+  $('adminMsg').textContent = error ? '⚠️ ' + (/no_such_user/.test(error.message) ? 'אין משתמש עם המייל הזה' : errorText(error)) : `✅ עכשיו יש לו ${data} הודעות שקנה`;
   loadProfile();
 };
 
@@ -823,7 +692,6 @@ function setAiMode(on) {
   aiMode = !!ai && on;
   store.set('appBuilder.aiMode2', aiMode);
   $('aiEngine').hidden = !aiMode;
-  if (aiMode && !device.support) refreshDevice();
   document.querySelectorAll('[data-ai]').forEach(b => b.classList.toggle('on', (b.dataset.ai === 'on') === aiMode));
   els.prompt.placeholder = aiMode ? 'תאר כל משחק או אפליקציה... למשל: משחק נינג\'ה שקופץ בין גגות' : 'מה לבנות? למשל: משחק שתופסים בו חתולים';
   if (current) renderChat();
@@ -837,8 +705,7 @@ function setMobileView(view) {
 $('aiTab').hidden = !ai;
 document.querySelectorAll('[data-ai]').forEach(b => b.onclick = () => setAiMode(b.dataset.ai === 'on'));
 $('stopBtn').onclick = () => {
-  if (aiAbort) { aiAbort.abort(); return; }
-  // a build on the server: ask the server to stop it
+  // ask the server to stop the build
   for (const [id, f] of following) if (f.projectId === current?.id) ai.jobAction('job-cancel', id).catch((err) => addBubble('bot', '⚠️ ' + err.message));
 };
 setAiMode(aiMode);

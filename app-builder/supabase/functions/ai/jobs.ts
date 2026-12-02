@@ -1,4 +1,5 @@
-// Builds that run on the server by themselves, so the app can be closed meanwhile.
+// Builds that run on the server by themselves, so the app can be closed meanwhile. A team of ten models:
+// 🧠 a planner, 🎨 an artist, 👷 four builders in parallel, ⚖️ a judge, 🔍 two reviewers and 🔧 a fixer.
 // A build is a row in ai_jobs (see supabase/jobs.sql). The server works on it in short steps, each well
 // inside the ~150 seconds one server request may run, saves its progress every few seconds, and starts
 // the next step by calling itself. If a step is stopped halfway, a watchdog (pg_cron, every 30 seconds)
@@ -10,15 +11,25 @@ import * as walk from "npm:acorn-walk@8.3.4";
 import jpeg from "npm:jpeg-js@0.4.4";
 
 type Emit = (text: string) => void;
-export type CodeProvider = { name: string; ready: () => boolean; run: (msg: string, emit: Emit, signal: AbortSignal) => Promise<string> };
+/** One model at one service. system/maxTokens are for short answers (the judge, the reviewers). */
+export type CodeProvider = {
+  name: string;
+  ready: () => boolean;
+  run: (msg: string, emit: Emit, signal: AbortSignal, opts?: { system?: string; maxTokens?: number }) => Promise<string>;
+};
+export type Member = { label: string; providers: CodeProvider[] };
+/** The ten: the planner and the artist come in through makePlan and drawImage. */
+export type Team = { builders: Member[]; editor: CodeProvider[]; judge: CodeProvider[]; reviewers: Member[]; fixer: CodeProvider[] };
+type TeamPlan = { builders: number; judge: boolean; reviewers: number };
+type Settings = { daily_messages: number; daily_capacity: number; user_share: number };
 export type Img = { mime: string; b64: string; provider: string };
 type ImageReq = { id: string; kind: "sprite" | "background"; description: string; style?: string };
-type Plan = { message: string; assets: { style?: string; images?: unknown[] }; plan: string; provider: string };
+type Plan = { message: string; assets: { style?: string; images?: unknown[] }; plan: string; provider: string; used: number };
 
 export type JobDeps = {
   userMessage: (body: Record<string, unknown>) => string;
-  chains: { normal: CodeProvider[]; ultra: CodeProvider[]; premium: CodeProvider[] };
-  team: { label: string; providers: CodeProvider[] }[];
+  team: Team;
+  systemChars: number;
   makePlan: (prompt: string, deadline: number) => Promise<Plan>;
   drawImage: (r: ImageReq, deadline: number) => Promise<Img>;
   resting: (name: string) => boolean;
@@ -33,7 +44,8 @@ type Job = {
   id: string; user_id: string; project_id: string; level: string; mode: string; fix: boolean; prompt: string; code: string;
   assets: Record<string, Asset>; premium_job: string | null; status: string; stage: string; message: string; plan: string; style: string;
   images: Record<string, Picture>; pictures_set: boolean; html: string; provider: string; fixes: number; checks: Finding[]; note: string;
-  cut: boolean; reply_saved: boolean; error: string; step_errors: number; leases: Record<string, { lease: string; at: number }>; first_done_at: string | null;
+  cut: boolean; reply_saved: boolean; error: string; step_errors: number; paid: boolean; budget: number | null; tokens: number;
+  team: TeamPlan; judge: string; leases: Record<string, { lease: string; at: number }>; first_done_at: string | null;
   created_at: string; updated_at: string;
 };
 type Part = { job_id: string; part: number; label: string; status: string; text: string; lines: number; provider: string; tries: number; score: number | null; error: string };
@@ -41,7 +53,7 @@ export type Finding = { level: "error" | "warn"; text: string };
 
 const STEP_MS = 110_000; // how long one step works (a server request may run ~150 s)
 const STALE_S = 60; // a step that hasn't said "still working" for this long has stopped
-const TEAM_GRACE_MS = 40_000; // once one builder finishes, the others get this much longer
+const TEAM_GRACE_MS = 75_000; // once one builder finishes, the others get this much longer
 const MAX_TRIES = 4; // a writer's first try plus continuations
 const MAX_FIXES = 2;
 const JOB_MAX_MS = 25 * 60_000;
@@ -544,11 +556,38 @@ const failedNote = (n: number, first: string) =>
   `⚠️ ${n > 1 ? n + " ציורים לא הצליחו" : "ציור אחד לא הצליח"}, אז המשחק משתמש בציור פשוט במקומם. אפשר לבקש "תצייר מחדש את ה${first}".`;
 
 // ---------- the builds ----------
+// What each part of a build costs, about, in tokens: a free build plans its team to fit its user's daily share.
+const COST = { plan: 8_000, build: 18_000, judge: 25_000, review: 14_000, fix: 15_000, edit: 25_000, picture: 1_500 };
+const REVIEW_PART = 100; // reviewers' rows in ai_job_parts start here (builders are 0..3)
+
+/** The team for a new build: everyone when it fits the budget (null: a bought message, no limit); fewer when it doesn't. */
+function planTeam(budget: number | null, builders: number): TeamPlan {
+  const pictures = 6 * COST.picture;
+  if (budget == null) return { builders, judge: builders > 1, reviewers: 2 };
+  for (let b = builders; b >= 2; b--) {
+    if (COST.plan + pictures + b * COST.build + COST.judge + 2 * COST.review + COST.fix <= budget) return { builders: b, judge: true, reviewers: 2 };
+  }
+  if (COST.plan + pictures + 2 * COST.build + COST.review + COST.fix <= budget) return { builders: 2, judge: false, reviewers: 1 };
+  if (COST.plan + pictures + 2 * COST.build + COST.fix <= budget) return { builders: 2, judge: false, reviewers: 0 };
+  return { builders: 1, judge: false, reviewers: 0 };
+}
+
+const JUDGE_SYSTEM = `You judge versions of a web game or app that different programmers built from the same request, for Hebrew-speaking kids. Choose the version a kid would enjoy most: it does what was asked, it is complete (start screen, playing, game over, play again), the controls work with the keyboard and on-screen touch buttons, it draws its pictures, it feels alive, and it has no obvious bugs. Answer only with JSON: {"best": <version number>, "why": "<one short Hebrew sentence>"}`;
+
+const REVIEW_SYSTEM = `You review the code of a single-file HTML game or app for kids before it is shown to them. Look only for real bugs that would break it or make it unplayable: JavaScript errors, functions or variables used but never defined, controls that do nothing (keyboard or the on-screen touch buttons), a game that never starts, never ends or cannot be restarted, things drawn off screen, pictures (window.IMG / ASSETS) that are never drawn, broken Hebrew text. Do not suggest new features or style changes. Answer only with JSON: {"bugs": ["<short, specific English description, naming the function or element>"]} with at most 5 bugs, or {"bugs": []} when it works.`;
+
+const firstJson = (text: string): Record<string, unknown> | null => {
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch { return null; }
+};
+
 export function createJobs(deps: JobDeps) {
   let client: SupabaseClient | null = null;
   const db = () => (client ??= createClient(Deno.env.get("SUPABASE_URL")!, deps.serviceKey(), { auth: { persistSession: false } }));
   const selfUrl = () => Deno.env.get("JOB_SELF_URL") ?? `${Deno.env.get("SUPABASE_URL")}/functions/v1/ai`;
   const active = new Set<string>();
+  const tokens = (...texts: (string | number)[]) => Math.ceil(texts.reduce<number>((n, t) => n + (typeof t === "number" ? t : t.length), 0) / 3);
 
   /** Calls this same function (a new server request, with its own time) for one step. */
   async function call(body: Record<string, unknown>) {
@@ -579,8 +618,27 @@ export function createJobs(deps: JobDeps) {
     if (error) throw new Error("update: " + error.message);
   };
   const setImage = (id: string, imgId: string, value: Picture) => db().rpc("job_set_image", { p_job: id, p_id: imgId, p_value: value });
+  /** Counts the AI a build used, for the build and for its user's day. */
+  const spend = async (id: string, n: number) => {
+    if (n > 0) await db().rpc("job_spend", { p_job: id, p_tokens: Math.round(n) }).then(({ error }) => { if (error) console.error("spend:", error.message); });
+  };
+  /** How much more AI this build may use (Infinity for a bought message). */
+  const left = (job: Job) => (job.budget == null ? Infinity : job.budget - job.tokens);
 
-  /** Says "still working" every 10 s while a step runs; onLost when the step no longer owns its task. */
+  let settingsCache: { at: number; v: Settings } | null = null;
+  async function settings(): Promise<Settings> {
+    if (settingsCache && Date.now() - settingsCache.at < 60_000) return settingsCache.v;
+    const { data } = await db().from("ai_settings").select("daily_messages, daily_capacity, user_share").eq("id", 1).maybeSingle();
+    const v = { daily_messages: data?.daily_messages ?? 3, daily_capacity: Number(data?.daily_capacity ?? 3_000_000), user_share: data?.user_share ?? 0.1 };
+    settingsCache = { at: Date.now(), v };
+    return v;
+  }
+  async function usedToday(userId: string, kind: string): Promise<number> {
+    const { data } = await db().from("ai_usage").select("count").eq("user_id", userId).eq("kind", kind).eq("day", new Date().toISOString().slice(0, 10)).maybeSingle();
+    return Number(data?.count ?? 0);
+  }
+
+  /** Says "still working" every 10 s while a step runs; onBeat tells whether the step still owns its task. */
   function heartbeat(id: string, task: string, lease: string, onBeat: (r: { ok: boolean; first_done_at?: string | null }) => void) {
     const t = setInterval(async () => {
       try {
@@ -591,6 +649,24 @@ export function createJobs(deps: JobDeps) {
     return () => clearInterval(t);
   }
 
+  /** One short answer (the judge, a reviewer) from the first model of the chain that answers. */
+  async function ask(chain: CodeProvider[], system: string, msg: string, maxTokens: number, signal: AbortSignal): Promise<{ text: string; by: string } | null> {
+    const usable = chain.filter((p) => p.ready());
+    const awake = usable.filter((p) => !deps.resting(p.name));
+    for (const p of awake.length ? awake : usable) {
+      if (signal.aborted) return null;
+      let text = "";
+      try {
+        await p.run(msg, (x) => { text += x; }, signal, { system, maxTokens });
+        if (text.trim()) return { text, by: p.name };
+      } catch (err) {
+        if (!signal.aborted) deps.restAfter(p.name, (err as Error).message);
+        console.error(`ask via ${p.name}: ${(err as Error).message.slice(0, 160)}`);
+      }
+    }
+    return null;
+  }
+
   // ----- the project in the cloud -----
   function reply(job: Job, images: Record<string, Picture>) {
     let r = job.fix ? "🔧 " + (job.message || "תיקנתי את השגיאה שהמשחק נתקל בה.") : job.message || "מוכן! ✨";
@@ -599,7 +675,7 @@ export function createJobs(deps: JobDeps) {
     if (failed.length) r += `\n${failedNote(failed.length, failed[0][0])}`;
     if (job.cut) r += "\n⚠️ הקוד ארוך מאוד ונחתך. אפשר לבקש \"תמשיך\" או גרסה פשוטה יותר.";
     if (Object.values(images).some((i) => i.status === "waiting" || i.status === "drawing")) r += "\n🎨 עוד ציורים בדרך. הם יופיעו במשחק לבד כשיהיו מוכנים.";
-    if (job.fixes && !job.checks.some((f) => f.level === "error")) r += "\n🔍 בדקתי את הקוד ותיקנתי בעיות שמצאתי.";
+    if (job.fixes && !job.checks.some((f) => f.level === "error")) r += "\n🔍 הבודקים עברו על הקוד, והמתקן תיקן את מה שמצאו.";
     return r;
   }
   const donePictures = (images: Record<string, Picture>) => {
@@ -653,9 +729,12 @@ export function createJobs(deps: JobDeps) {
       .eq("id", job.id).eq("status", "running").select("id");
     if (!data?.length) return; // already ended
     let text = "⚠️ " + message;
-    if (job.premium_job && !job.html) {
+    if (!job.html && job.premium_job) {
       await db().rpc("refund_premium_job", { p_user: job.user_id, p_job: job.premium_job });
-      text += " הקרדיט הוחזר לך ⭐";
+      text += " ההודעה שקנית חזרה אליך ⭐";
+    } else if (!job.html && !job.fix) {
+      await db().rpc("refund_message", { p_user: job.user_id });
+      text += " ההודעה לא נספרה.";
     }
     await saveProject(job, { code: false, message: text }).catch((err) => console.error("fail message:", err));
   }
@@ -673,14 +752,19 @@ export function createJobs(deps: JobDeps) {
       else { await db().rpc("job_advance", { p_job: id, p_from: ["start"], p_to: "building" }); job.stage = "building"; }
     }
     if (job.stage === "building") {
-      const parts = await getParts(id);
-      let open = parts.filter((p) => p.status === "waiting" || p.status === "writing");
+      const builders = (await getParts(id)).filter((p) => p.part < REVIEW_PART);
+      let open = builders.filter((p) => p.status === "waiting" || p.status === "writing");
       if (job.mode === "team" && job.first_done_at && Date.now() - Date.parse(job.first_done_at) > TEAM_GRACE_MS && open.length) {
-        await db().from("ai_job_parts").update({ status: "slow", updated_at: now() }).eq("job_id", id).in("status", ["waiting", "writing"]);
+        await db().from("ai_job_parts").update({ status: "slow", updated_at: now() }).eq("job_id", id).lt("part", REVIEW_PART).in("status", ["waiting", "writing"]);
         open = [];
       }
       if (open.length) tasks.push(...open.map((p) => `build:${p.part}`));
       else tasks.push("judge");
+    }
+    if (job.stage === "reviewing") {
+      const open = (await getParts(id)).filter((p) => p.part >= REVIEW_PART && (p.status === "waiting" || p.status === "writing"));
+      if (open.length) tasks.push(...open.map((p) => `review:${p.part - REVIEW_PART}`));
+      else if ((await db().rpc("job_advance", { p_job: id, p_from: ["reviewing"], p_to: "checking" })).data) job.stage = "checking";
     }
     if (job.stage === "checking") tasks.push("check");
     const drawing = Object.values(job.images).some((i) => i.status === "waiting" || i.status === "drawing");
@@ -701,7 +785,8 @@ export function createJobs(deps: JobDeps) {
       try {
         if (task === "plan") await taskPlan(id, lease);
         else if (task.startsWith("build:")) await taskBuild(id, Number(task.slice(6)), lease);
-        else if (task === "judge") await taskJudge(id);
+        else if (task === "judge") await taskJudge(id, lease);
+        else if (task.startsWith("review:")) await taskReview(id, Number(task.slice(7)), lease);
         else if (task === "check") await taskCheck(id, lease);
         else if (task === "finish") await taskFinish(id);
         else if (task === "draw") await taskDraw(id, lease);
@@ -723,27 +808,30 @@ export function createJobs(deps: JobDeps) {
   }
 
   // ----- the steps -----
+  /** 🧠 The planner designs the game and the pictures; the artist starts drawing and the builders start building. */
   async function taskPlan(id: string, lease: string) {
     const job = await getJob(id);
     if (!job || job.stage !== "start") return;
     const stop = heartbeat(id, "plan", lease, () => {});
     try {
       const plan = await deps.makePlan(job.prompt, Date.now() + STEP_MS);
+      await spend(id, tokens(plan.used));
       const images = pictureList(plan.assets);
-      const { error } = await db().from("ai_job_parts").upsert(deps.team.map((m, i) => ({ job_id: id, part: i, label: m.label })));
+      const { error } = await db().from("ai_job_parts").upsert(deps.team.builders.slice(0, job.team.builders || 1).map((m, i) => ({ job_id: id, part: i, label: m.label })));
       if (error) throw new Error("parts: " + error.message);
       await update(id, { message: plan.message, plan: plan.plan, style: String(plan.assets?.style ?? "").slice(0, 300), images, pictures_set: true, provider: "team" });
     } catch (err) {
-      // no planner answered: one model builds it on its own
+      // no planner answered: one writer builds it from the request alone, and asks for its own pictures
       console.error("plan:", err);
-      await db().from("ai_job_parts").upsert({ job_id: id, part: 0, label: "" });
-      await update(id, { mode: "single", note: "🚀 המתכנן לא היה זמין הפעם, אז מודל אחד בנה את זה." });
+      await db().from("ai_job_parts").upsert({ job_id: id, part: 0, label: "כותב" });
+      await update(id, { mode: "single", note: "🧠 המתכנן לא היה זמין הפעם, אז כותב אחד בנה את זה." });
     } finally {
       stop();
     }
     await db().rpc("job_advance", { p_job: id, p_from: ["start"], p_to: "building" });
   }
 
+  /** 👷 A builder (or the editor for a change, or the fixer for a fix) writes, or carries on writing, the code. */
   async function taskBuild(id: string, n: number, lease: string) {
     const sb = db();
     const job = await getJob(id);
@@ -758,9 +846,7 @@ export function createJobs(deps: JobDeps) {
     await sb.from("ai_job_parts").update({ status: "writing", tries: part.tries + 1, updated_at: now() }).eq("job_id", id).eq("part", n);
     const team = job.mode === "team";
     const usePlan = !!job.plan && !job.code;
-    const chain = team ? deps.team[n % deps.team.length].providers
-      : job.fix || job.mode === "patch" ? deps.chains.normal
-      : deps.chains[job.level as "normal" | "ultra" | "premium"] ?? deps.chains.normal;
+    const chain = team ? deps.team.builders[n % deps.team.builders.length].providers : job.mode === "patch" ? deps.team.fixer : deps.team.editor;
     const body: Record<string, unknown> = {
       prompt: job.prompt, code: job.code,
       assets: Object.entries(job.assets).map(([aid, a]) => ({ id: aid, kind: a.kind, description: a.description })),
@@ -771,7 +857,27 @@ export function createJobs(deps: JobDeps) {
     };
     const msg = deps.userMessage(body);
     let text = part.text;
+    const startLength = text.length;
     let saved = text;
+    let lost = false, slow = false;
+    let picturesSet = job.pictures_set;
+    const save = async (extra: Partial<Part> = {}) => {
+      const { data } = await sb.from("ai_job_parts").update({ text, lines: lineCount(parseAnswer(text).html || text), updated_at: now(), ...extra })
+        .eq("job_id", id).eq("part", n).eq("status", "writing").select("part");
+      if (!data?.length) lost = true; // stopped meanwhile (too slow, or the build was stopped)
+      saved = text;
+    };
+    const checkPictures = () => {
+      // without a plan, the first writer to ask for pictures starts the artist right away
+      if (picturesSet || job.mode === "patch" || !/<\/assets>/.test(text)) return;
+      picturesSet = true;
+      const images = pictureList(parseAnswer(text).plan);
+      const style = String(parseAnswer(text).plan?.style ?? "").slice(0, 300);
+      (async () => {
+        const { data } = await sb.from("ai_jobs").update({ images, style, pictures_set: true, updated_at: now() }).eq("id", id).eq("pictures_set", false).select("id");
+        if (data?.length && Object.keys(images).length) await call({ action: "job-task", job: id, task: "draw" });
+      })().catch((err) => console.error("pictures:", err));
+    };
     // a continuation's first words are held back until they can be cleaned (see joinContinuation)
     let head: string | null = text ? "" : null;
     const add = (piece: string) => {
@@ -782,25 +888,6 @@ export function createJobs(deps: JobDeps) {
         head = null;
       } else text += piece;
       checkPictures();
-    };
-    let lost = false, slow = false;
-    let picturesSet = job.pictures_set;
-    const save = async (extra: Partial<Part> = {}) => {
-      const { data } = await sb.from("ai_job_parts").update({ text, lines: lineCount(parseAnswer(text).html || text), updated_at: now(), ...extra })
-        .eq("job_id", id).eq("part", n).eq("status", "writing").select("part");
-      if (!data?.length) lost = true; // stopped meanwhile (too slow, or the build was stopped)
-      saved = text;
-    };
-    const checkPictures = () => {
-      // a single writer asks for its pictures at the start of its answer: start drawing them right away
-      if (picturesSet || team || job.mode === "patch" || !/<\/assets>/.test(text)) return;
-      picturesSet = true;
-      const images = pictureList(parseAnswer(text).plan);
-      const style = String(parseAnswer(text).plan?.style ?? "").slice(0, 300);
-      (async () => {
-        const { data } = await sb.from("ai_jobs").update({ images, style, pictures_set: true, updated_at: now() }).eq("id", id).eq("pictures_set", false).select("id");
-        if (data?.length && Object.keys(images).length) await call({ action: "job-task", job: id, task: "draw" });
-      })().catch((err) => console.error("pictures:", err));
     };
     checkPictures();
 
@@ -845,6 +932,7 @@ export function createJobs(deps: JobDeps) {
       }
     }
     if (head) { text += joinContinuation(text, head); head = null; }
+    if (by) await spend(id, tokens(deps.systemChars, msg, text.length - startLength));
     if (lost) return;
     if (slow) { await save({ status: "slow" }); return; }
     if (ended === null) {
@@ -860,23 +948,17 @@ export function createJobs(deps: JobDeps) {
     if (team) await sb.from("ai_jobs").update({ first_done_at: now(), updated_at: now() }).eq("id", id).is("first_done_at", null);
   }
 
-  async function taskJudge(id: string) {
+  /** ⚖️ The judge: every version is checked by reading it, then a model compares the best ones and picks the winner. */
+  async function taskJudge(id: string, lease: string) {
     const sb = db();
     const job = await getJob(id);
     if (!job || job.stage !== "building") return;
-    const parts = await getParts(id);
+    const parts = (await getParts(id)).filter((p) => p.part < REVIEW_PART);
     if (parts.some((p) => p.status === "waiting" || p.status === "writing")) return;
     const done = parts.filter((p) => p.status === "done");
     if (!done.length) {
       const why = parts.map((p) => p.error).filter(Boolean)[0] ?? "";
-      if (job.mode === "team" && !job.note.includes("מודל אחד")) {
-        // the whole team failed: one model tries on its own (with the same plan and pictures)
-        await sb.from("ai_job_parts").delete().eq("job_id", id);
-        await sb.from("ai_job_parts").insert({ job_id: id, part: 0 });
-        await update(id, { mode: "single", level: "ultra", note: "🚀 הצוות לא הצליח הפעם, אז מודל אחד בנה את זה.", first_done_at: null });
-        return;
-      }
-      return fail(job, job.premium_job ? "ה-AI המשודרג לא זמין כרגע. נסה שוב עוד מעט." : "אף שירות AI לא ענה כרגע. נסה שוב עוד דקה.", why);
+      return fail(job, "אף אחד מה-AI לא ענה כרגע. נסה שוב עוד דקה.", why);
     }
     const ids = [...Object.keys(job.assets), ...Object.keys(job.images)];
     if (job.mode === "patch") {
@@ -891,6 +973,7 @@ export function createJobs(deps: JobDeps) {
       return;
     }
     let winner = done[0];
+    let judged = "";
     if (job.mode === "team") {
       for (const p of done) {
         const a = parseAnswer(p.text);
@@ -900,36 +983,103 @@ export function createJobs(deps: JobDeps) {
         await sb.from("ai_job_parts").update({ score: p.score, findings: f }).eq("job_id", id).eq("part", p.part);
         if ((p.score ?? -1e9) > (winner.score ?? -1e9)) winner = p;
       }
+      // the best few (complete, without errors far behind the top) go to the judge model
+      const top = done.filter((p) => (p.score ?? -1e9) >= (winner.score ?? 0) - 30 && parseAnswer(p.text).complete)
+        .sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(0, 3);
+      if (job.team.judge && top.length > 1 && left(job) >= COST.judge) {
+        const msg = `The request: ${job.prompt}\n\n` + top.map((p, i) => `<version ${i + 1}>\n${parseAnswer(p.text).html.slice(0, 30_000)}\n</version ${i + 1}>`).join("\n\n");
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 90_000);
+        const stopBeat = heartbeat(id, "judge", lease, (r) => { if (!r.ok) ctrl.abort(); });
+        try {
+          const ans = await ask(deps.team.judge, JUDGE_SYSTEM, msg, 800, ctrl.signal);
+          if (ans) {
+            await spend(id, tokens(JUDGE_SYSTEM, msg, ans.text));
+            const j = firstJson(ans.text);
+            const best = Number(j?.best);
+            if (best >= 1 && best <= top.length) {
+              winner = top[best - 1];
+              judged = String(j?.why ?? "").slice(0, 200);
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+          stopBeat();
+        }
+      }
       const icon = (p: Part) => p === winner ? "🏆" : p.status === "failed" ? "❌" : p.status === "slow" ? "🐢" : (p.score ?? 0) < 0 ? "⚠️" : "✅";
       const summary = parts.map((p) => `${p.label} ${icon(done.find((d) => d.part === p.part) ?? p)}`).join(" · ");
-      const note = `🏆 שלושה מודלים בנו גרסאות במקביל (${summary}), והגרסה של ${winner.label} ניצחה.`;
+      const note = `🏆 ${parts.length > 1 ? `${parts.length} בונים בנו גרסאות במקביל` : "הבונה בנה את המשחק"} (${summary})${parts.length > 1 ? `, והשופט בחר בגרסה של ${winner.label}` : ""}.${judged ? " " + judged : ""}`;
       job.note = job.note ? job.note + "\n" + note : note;
     }
     const a = parseAnswer(winner.text);
     if (!a.html.trim()) return fail(job, a.message || "ה-AI לא החזיר קוד. נסה לנסח אחרת.");
+    // the reviewers read the winner, if this build's share still allows it
+    const reviewers = Math.min(job.team.reviewers ?? 0, deps.team.reviewers.length, left(job) >= COST.review + COST.fix ? 2 : 0);
+    if (reviewers) {
+      const { error } = await sb.from("ai_job_parts").upsert(deps.team.reviewers.slice(0, reviewers).map((m, i) => ({ job_id: id, part: REVIEW_PART + i, label: m.label })));
+      if (error) throw new Error("reviewers: " + error.message);
+    }
     await update(id, {
-      html: a.html, message: job.mode === "team" && job.message ? job.message : a.message || job.message,
-      provider: job.mode === "team" ? "team" : winner.provider, note: job.note, cut: !a.complete, stage: "checking",
+      html: a.html, message: job.mode === "team" && job.message ? job.message : a.message || job.message, judge: judged,
+      provider: job.mode === "team" ? "team" : winner.provider, note: job.note, cut: !a.complete, stage: reviewers ? "reviewing" : "checking",
     });
   }
 
+  /** 🔍 A reviewer reads the chosen code and lists the real bugs it sees. */
+  async function taskReview(id: string, n: number, lease: string) {
+    const sb = db();
+    const job = await getJob(id);
+    if (!job || job.stage !== "reviewing") return;
+    const partNo = REVIEW_PART + n;
+    const { data: part } = await sb.from("ai_job_parts").select("*").eq("job_id", id).eq("part", partNo).maybeSingle() as { data: Part | null };
+    if (!part || !["waiting", "writing"].includes(part.status)) return;
+    if (part.tries >= 2) { await sb.from("ai_job_parts").update({ status: "failed", updated_at: now() }).eq("job_id", id).eq("part", partNo); return; }
+    await sb.from("ai_job_parts").update({ status: "writing", tries: part.tries + 1, updated_at: now() }).eq("job_id", id).eq("part", partNo);
+    const msg = `The request: ${job.prompt}\n\nThe code:\n\`\`\`html\n${job.html.slice(0, 60_000)}\n\`\`\``;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), STEP_MS);
+    const stopBeat = heartbeat(id, `review:${n}`, lease, (r) => { if (!r.ok) ctrl.abort(); });
+    let ans: { text: string; by: string } | null = null;
+    try {
+      ans = await ask(deps.team.reviewers[n % deps.team.reviewers.length].providers, REVIEW_SYSTEM, msg, 1500, ctrl.signal);
+    } finally {
+      clearTimeout(timer);
+      stopBeat();
+    }
+    if (!ans) { await sb.from("ai_job_parts").update({ status: "failed", error: "no answer", updated_at: now() }).eq("job_id", id).eq("part", partNo); return; }
+    await spend(id, tokens(REVIEW_SYSTEM, msg, ans.text));
+    const bugs = (Array.isArray(firstJson(ans.text)?.bugs) ? firstJson(ans.text)!.bugs as unknown[] : [])
+      .filter((b) => typeof b === "string" && b.trim()).slice(0, 5).map((b) => String(b).slice(0, 300));
+    await sb.from("ai_job_parts").update({ status: "done", text: JSON.stringify(bugs), lines: bugs.length, provider: ans.by, updated_at: now() })
+      .eq("job_id", id).eq("part", partNo);
+  }
+
+  /** 🔧 The fixer: problems found by reading the code (and by the reviewers) are fixed as small changes. */
   async function taskCheck(id: string, lease: string) {
     const job = await getJob(id);
     if (!job || job.stage !== "checking") return;
     const ids = [...Object.keys(job.assets), ...Object.keys(job.images)];
     const found = staticCheck(job.html, ids);
     const errors = found.filter((f) => f.level === "error");
-    const want = errors.length ? job.fixes < MAX_FIXES : found.length > 0 && job.fixes < 1;
+    // the reviewers' bugs count in the first round only
+    const reviewed: Finding[] = [];
+    if (!job.fixes) {
+      for (const p of (await getParts(id)).filter((x) => x.part >= REVIEW_PART && x.status === "done")) {
+        try { for (const b of JSON.parse(p.text) as string[]) reviewed.push({ level: "warn", text: `A reviewer found: ${b}` }); } catch { /* no list */ }
+      }
+    }
+    const all = [...found, ...reviewed];
+    const want = errors.length ? job.fixes < MAX_FIXES : all.length > 0 && job.fixes < 1 && left(job) >= COST.fix;
     if (!want) { await update(id, { checks: found, stage: "final" }); return; }
-    // the free, fast AI fixes exactly these, as small changes to the code
-    const prompt = `Checking the code by reading it (without running it) found these problems:\n${found.map((f) => "- " + f.text).join("\n")}\nFind the cause of each and fix it. Keep everything else the same.`;
+    const prompt = `Before the game is shown, these problems were found:\n${all.map((f) => "- " + f.text).join("\n")}\nFix each real problem with the smallest change. If a reported problem is not real, leave that code as it is. Keep everything else the same.`;
     const msg = deps.userMessage({ prompt, code: job.html, assets: [], patch: true });
     let text = "";
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), STEP_MS);
     const stopBeat = heartbeat(id, "check", lease, (r) => { if (!r.ok) ctrl.abort(); });
     try {
-      const usable = deps.chains.normal.filter((p) => p.ready());
+      const usable = deps.team.fixer.filter((p) => p.ready());
       const awake = usable.filter((p) => !deps.resting(p.name));
       for (const p of awake.length ? awake : usable) {
         if (ctrl.signal.aborted) break;
@@ -945,12 +1095,14 @@ export function createJobs(deps: JobDeps) {
       clearTimeout(timer);
       stopBeat();
     }
+    if (text) await spend(id, tokens(deps.systemChars, msg, text));
     let html = job.html;
     let checks = found;
     const patched = text ? applyPatches(job.html, text) : null;
     if (patched) {
       const after = staticCheck(patched, ids);
-      if (badness(after) < badness(found)) { html = patched; checks = after; }
+      // errors must go down; a fix for the reviewers' findings must not make anything worse
+      if (errors.length ? badness(after) < badness(found) : badness(after) <= badness(found)) { html = patched; checks = after; }
     }
     await update(id, { html, checks, fixes: job.fixes + 1 }); // stays at "checking": the next step looks again
   }
@@ -978,6 +1130,7 @@ export function createJobs(deps: JobDeps) {
     else await update(id, { stage: "done", status: "done", leases: {} });
   }
 
+  /** 🎨 The artist draws the pictures one by one, removes the sprites' backgrounds and stores them. */
   async function taskDraw(id: string, lease: string) {
     const deadline = Date.now() + STEP_MS;
     let lost = false;
@@ -1014,6 +1167,7 @@ export function createJobs(deps: JobDeps) {
           if (error) throw new Error("upload: " + error.message);
           const url = db().storage.from("game-assets").getPublicUrl(path).data.publicUrl;
           await setImage(id, imgId, { status: "done", url, kind: img.kind, description: img.description, provider: out.provider });
+          await spend(id, COST.picture);
         } catch (err) {
           await setImage(id, imgId, { status: "failed", kind: img.kind, description: img.description, error: (err as Error).message.slice(0, 200) });
         }
@@ -1028,47 +1182,57 @@ export function createJobs(deps: JobDeps) {
 
   // ----- what the server's front door calls -----
   return {
-    /** The user asks for a build. Answers right away with the build's number; the work goes on without the app. */
-    async start(userId: string, body: Record<string, unknown>, take: (kind: string, limit: number) => Promise<number | null>, limits: { builds: number; ultra: number }) {
+    /**
+     * The user asks for a build. It costs one of today's free messages (while the user is within their daily
+     * share of the AI), or else one bought message. Answers right away; the work goes on without the app.
+     */
+    async start(userId: string, body: Record<string, unknown>, take: (kind: string, limit: number) => Promise<number | null>) {
       const prompt = String(body.prompt ?? "").trim().slice(0, 4000);
       const projectId = String(body.projectId ?? "");
       if (!prompt || !/^[\w-]{1,64}$/.test(projectId)) return deps.json(400, { error: "bad_request", message: "בקשה לא תקינה" });
       const code = typeof body.code === "string" ? body.code.slice(0, 200_000) : "";
       const assets = cleanAssets(body.assets);
       const fix = !!body.fix && !!code;
-      let level = fix ? "normal" : ["normal", "ultra", "premium"].includes(String(body.level)) ? String(body.level) : "normal";
       const sb = db();
       const { count } = await sb.from("ai_jobs").select("id", { count: "exact", head: true })
         .eq("user_id", userId).eq("status", "running").gt("created_at", new Date(Date.now() - JOB_MAX_MS).toISOString());
       if ((count ?? 0) >= 2) return deps.json(429, { error: "busy", message: "כבר רצות אצלך שתי בניות. חכה שאחת מהן תסתיים 🙂" });
-      let note = "";
+      const st = await settings();
+      const share = Math.round(st.daily_capacity * st.user_share);
+      const used = await usedToday(userId, "tokens");
+      let budget: number | null = Math.max(0, share - used);
       let premiumJob: string | null = null;
-      const quota = () => deps.json(429, { error: "quota", message: `הגעת למכסת הבניות עם AI להיום (${limits.builds}). אפשר להמשיך עם הבלוקים והעוזר הרגיל, ומחר יש עוד 💪` });
-      if (level === "premium") {
+      if (fix) {
+        // an automatic fix belongs to a message already counted
+        if ((await take("fix", st.daily_messages * 3)) == null) return deps.json(429, { error: "quota", message: "הגעת למספר התיקונים האוטומטיים להיום." });
+        budget = Math.max(budget, COST.fix * 3);
+      } else if (!(used < share && (await take("message", st.daily_messages)) != null)) {
+        // today's free messages (or this user's share of today's AI) are used up: a bought message, if there is one
         const { data, error } = await sb.rpc("start_premium_job", { p_user: userId });
-        if (error) throw new Error("premium: " + error.message);
-        if (!data) return deps.json(402, { error: "no_credits", message: "נגמרו הקרדיטים ל-AI המשודרג ⭐ אפשר לקנות עוד, או להמשיך עם ה-AI הרגיל." });
-        premiumJob = data as string;
-      } else if (fix) {
-        if ((await take("fix", limits.builds * 2)) == null) return quota();
-      } else if (level === "ultra") {
-        if ((await take("ultra", limits.ultra)) == null) {
-          level = "normal";
-          note = `🚀 נגמרו בניות האולטרה להיום (${limits.ultra}), אז ה-AI הרגיל בנה את זה. מחר יש עוד.`;
-          if ((await take("build", limits.builds)) == null) return quota();
+        if (error) throw new Error("messages: " + error.message);
+        if (!data) {
+          const why = used >= share
+            ? `השתמשת היום ב-${Math.round(st.user_share * 100)}% מה-AI של כולם, וזה המקסימום ליום.`
+            : `השתמשת היום ב-${st.daily_messages} ההודעות שלך.`;
+          return deps.json(429, { error: "no_messages", message: `${why} מחר יש עוד, או שאפשר לקנות חבילת הודעות ⭐` });
         }
-      } else if ((await take("build", limits.builds)) == null) return quota();
-
-      const mode = fix ? "patch" : level === "ultra" && !code ? "team" : "single";
+        premiumJob = data as string;
+        budget = null;
+      }
+      const mode = fix ? "patch" : code ? "single" : "team";
+      const team: TeamPlan = mode === "team" ? planTeam(budget, deps.team.builders.length)
+        : mode === "single" ? { builders: 1, judge: false, reviewers: budget == null || budget >= COST.edit + 2 * COST.review + COST.fix ? 2 : budget >= COST.edit + COST.review + COST.fix ? 1 : 0 }
+        : { builders: 1, judge: false, reviewers: 0 };
       const { data: job, error } = await sb.from("ai_jobs")
-        .insert({ user_id: userId, project_id: projectId, level, mode, fix, prompt, code, assets, premium_job: premiumJob, note }).select("id").single();
+        .insert({ user_id: userId, project_id: projectId, level: premiumJob ? "paid" : "free", paid: !!premiumJob, budget, team, mode, fix, prompt, code, assets, premium_job: premiumJob })
+        .select("id").single();
       if (error || !job) {
         if (premiumJob) await sb.rpc("refund_premium_job", { p_user: userId, p_job: premiumJob });
         throw new Error("job: " + (error?.message ?? "not created"));
       }
-      if (mode !== "team") await sb.from("ai_job_parts").insert({ job_id: job.id, part: 0 });
+      if (mode !== "team") await sb.from("ai_job_parts").insert({ job_id: job.id, part: 0, label: mode === "patch" ? "מתקן" : "כותב" });
       later(tick(job.id));
-      return deps.json(200, { job: job.id, level, mode, note });
+      return deps.json(200, { job: job.id, mode, paid: !!premiumJob, team });
     },
 
     /** The app sees a build that has been quiet for a while: wake it. */
@@ -1078,13 +1242,14 @@ export function createJobs(deps: JobDeps) {
       return deps.json(200, { ok: true });
     },
 
-    /** The user pressed stop. */
+    /** The user pressed stop. A build stopped before it wrote any code gives its message back. */
     async cancel(userId: string, jobId: string) {
       const job = await getJob(jobId);
       if (!job || job.user_id !== userId) return deps.json(404, { error: "not_found" });
       if (job.status === "running") {
         await update(jobId, { status: "failed", stage: "stopped", error: "stopped", leases: {} });
-        if (job.premium_job && !job.html) await db().rpc("refund_premium_job", { p_user: userId, p_job: job.premium_job });
+        if (!job.html && job.premium_job) await db().rpc("refund_premium_job", { p_user: userId, p_job: job.premium_job });
+        else if (!job.html && !job.fix) await db().rpc("refund_message", { p_user: userId });
       }
       return deps.json(200, { ok: true });
     },

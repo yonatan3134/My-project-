@@ -1,8 +1,7 @@
-// AI building: Claude writes the code (streamed from the "ai" Edge Function) while an image AI
-// draws the pictures. Sprites get their background removed here in the browser, then every
-// picture is stored in the public "game-assets" bucket so saved and shared games keep working.
+// The app's side of the AI. The AI itself (a team of ten models) runs on the server by itself
+// (supabase/functions/ai): this file starts a build, follows it, plays the finished game once to look for
+// errors, and keeps the pictures' tag that every project carries.
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import * as device from './device-ai.js';
 
 const ASSET_TAG = /<script id="app-assets">[\s\S]*?<\/script>\s*/i;
 
@@ -39,60 +38,6 @@ export function splitAssets(html) {
   return { code: (html || '').replace(ASSET_TAG, ''), assets };
 }
 
-/**
- * Applies "<<<<<<< SEARCH / ======= / >>>>>>> REPLACE" blocks to the code. Each search must be found,
- * exactly or ignoring indentation; returns null when one isn't, so the caller can ask for the whole file.
- */
-export function applyPatches(code, text) {
-  const re = /<<<<<<< ?SEARCH\r?\n([\s\S]*?)\r?\n?=======\r?\n([\s\S]*?)\r?\n?>>>>>>> ?REPLACE/g;
-  let out = code.replace(/\r\n/g, '\n');
-  let count = 0;
-  for (const m of text.replace(/\r\n/g, '\n').matchAll(re)) {
-    const [, search, replace] = m;
-    if (!search.trim()) return null;
-    const at = out.indexOf(search);
-    if (at >= 0) { out = out.slice(0, at) + replace + out.slice(at + search.length); count++; continue; }
-    // the same lines with different indentation or trailing spaces
-    const lines = out.split('\n');
-    const want = search.split('\n').map(l => l.trim());
-    let found = -1;
-    for (let i = 0; i + want.length <= lines.length && found < 0; i++) {
-      if (want.every((w, k) => lines[i + k].trim() === w)) found = i;
-    }
-    if (found < 0) return null;
-    lines.splice(found, want.length, ...replace.split('\n'));
-    out = lines.join('\n');
-    count++;
-  }
-  return count ? out : null;
-}
-
-/** Reads the three parts of Claude's answer, even while it is still arriving. */
-export function parseAnswer(text) {
-  const message = (text.match(/<message>([\s\S]*?)(<\/message>|$)/) || [])[1]?.trim() || '';
-  const assetsDone = /<\/assets>/.test(text);
-  let plan = null;
-  if (assetsDone) {
-    try { plan = JSON.parse(text.match(/<assets>([\s\S]*?)<\/assets>/)[1]); } catch { plan = { style: '', images: [] }; }
-  }
-  const fence = text.match(/```html\s*\n([\s\S]*?)(```|$)/i);
-  const html = fence ? fence[1] : '';
-  const complete = !!fence && (/```\s*$/.test(text.trim()) || /<\/html>\s*$/i.test(html.trim()));
-  return { message, plan, html, complete };
-}
-
-/** The request as the on-device model sees it (it has a short memory, so this stays compact). */
-function deviceRequest(prompt, code, assetList, patch = false) {
-  if (!code) return `Build this: ${prompt}`;
-  if (patch) return `The current project:\n\`\`\`html\n${code}\n\`\`\`\n\n${prompt}\nAnswer as a patch, not the whole file: <message>one short Hebrew sentence</message> then one block per change:\n<<<<<<< SEARCH\n(lines copied exactly from the file)\n=======\n(new lines)\n>>>>>>> REPLACE`;
-  const pics = assetList.length ? `\nThe page already has pictures in window.ASSETS (keep using them): ${assetList.map(a => `${a.id} = ${a.description}`).join('; ')}` : '';
-  return `The current project:\n\`\`\`html\n${code}\n\`\`\`${pics}\n\nChange requested: ${prompt}\nReturn the whole updated file.`;
-}
-
-const PICTURE_WAIT_MS = 30000;
-const TEAM_LABELS = ['Qwen 3.8', 'gpt-oss', 'GPT Luna'];
-const TEAM_GRACE_MS = 40000;
-const SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups';
 
 export function createAI(cloud) {
   const url = SUPABASE_URL + '/functions/v1/ai';
@@ -112,40 +57,6 @@ export function createAI(cloud) {
     return Object.assign(new Error(msg), { code: body.error || res.status });
   }
 
-  /** One streamed answer from Claude. Calls onText with each new piece; resolves with how it ended. */
-  async function streamOnce(payload, onText, onStatus, signal, onJob = () => {}) {
-    const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'code', ...payload }), signal });
-    if (!res.ok || !res.body) throw await failure(res);
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    let ended = null;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf('\n\n')) >= 0) {
-        const chunk = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        if (!chunk.startsWith('data: ')) continue;
-        const ev = JSON.parse(chunk.slice(6));
-        if (ev.t === 'text') onText(ev.v);
-        else if (ev.t === 'status') onStatus(ev.v, ev.provider);
-        else if (ev.t === 'done') ended = ev.stop;
-        else if (ev.t === 'job') onJob(ev.v);
-        else if (ev.t === 'error') throw new Error(ev.v);
-      }
-    }
-    return ended; // null when the connection was cut before Claude finished
-  }
-
-  async function draw(img, style, signal) {
-    const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'image', ...img, style }), signal });
-    if (!res.ok) throw await failure(res);
-    return res.json();
-  }
-
   async function store(blob, ext, projectId, id) {
     const { data } = await cloud.client.auth.getUser();
     const path = `${data.user.id}/${projectId}/${id}-${Date.now().toString(36)}.${ext}`;
@@ -154,251 +65,12 @@ export function createAI(cloud) {
     return cloud.client.storage.from('game-assets').getPublicUrl(path).data.publicUrl;
   }
 
-  /**
-   * Builds or changes a project.
-   * where: "auto" (cloud, and the device model when the cloud can't), "cloud" or "device".
-   * @param {{prompt: string, code?: string, assets?: object, projectId: string, signal?: AbortSignal,
-   *   where?: string, deviceKey?: string, deviceReady?: boolean,
-   *   onProgress: (p: {phase: string, provider: string, load: object, text: string, message: string, html: string, images: object}) => void}} opts
-   */
-  async function build(opts) {
-    const { prompt, code = '', assets = {}, projectId, signal, onProgress, deviceKey = 'strong', deviceReady = false, fix = false, premium = false } = opts;
-    let ultra = !!opts.ultra && !premium && !fix;
-    // premium runs on the server only; its job number lets continuing and fixing reuse the same credit
-    const where = premium ? 'cloud' : (opts.where || 'auto');
-    let job = opts.job || '';
-    const onJob = (j) => { job = j; };
-    // fixes come back as small patches (much faster than rewriting the whole file)
-    const patch = fix && !!code && !opts.full;
-    let text = '';
-    let phase = 'thinking';
-    let provider = '';
-    let load = null;
-    let note = '';
-    const cloudOK = !!cloud?.user && navigator.onLine;
-    const images = {}; // id -> {status, url?, kind, description, error?}
-    const jobs = [];
-    let planSeen = false;
-    let team = null;
-    let planMessage = '';
-    const report = () => {
-      const a = parseAnswer(text);
-      onProgress({ phase, provider, load, premium, team, text, message: a.message || planMessage, html: a.html, images });
-    };
-    const collect = () => {
-      const merged = { ...assets };
-      for (const [id, img] of Object.entries(images)) if (img.status === 'done') merged[id] = { url: img.url, kind: img.kind, description: img.description };
-      return merged;
-    };
-    let queue = Promise.resolve();
-    const drawOne = async (img, kind, style, inBrowser = '') => {
-      const out = inBrowser === 'horde' ? await drawWithHorde(img.description, kind, style, signal)
-        : inBrowser ? await drawInBrowser(img.description, kind, style, signal)
-        : await draw({ id: img.id, kind, description: img.description }, style, signal);
-      if (out.direct) return { url: out.direct, provider: 'pollinations' }; // could not read the picture: use it as it is
-      const blob = kind === 'sprite' ? await cutOut(out) : await shrink(out, 1280, 'image/jpeg', out.provider === 'pollinations' ? 0.07 : 0);
-      const link = await store(blob, kind === 'sprite' ? 'png' : 'jpg', projectId, img.id);
-      return { url: link, provider: out.provider };
-    };
-    const startImages = (plan) => {
-      const style = plan.style || '';
-      for (const img of (plan.images || []).slice(0, 6)) {
-        if (!img || !img.id || !img.description) continue;
-        const kind = img.kind === 'background' ? 'background' : 'sprite';
-        images[img.id] = { status: 'drawing', kind, description: img.description };
-        // one picture at a time (free services limit how many run together), with one retry
-        queue = queue.then(async () => {
-          try {
-            let got;
-            try { got = await drawOne(img, kind, style); }
-            catch (err) {
-              if (signal?.aborted || err.code === 'quota') throw err;
-              // the server's free services are busy: ask Pollinations straight from this browser,
-              // and as a last resort the AI Horde volunteers (slow, but no limits)
-              try { got = await drawOne(img, kind, style, 'pollinations'); }
-              catch (e2) {
-                if (signal?.aborted) throw e2;
-                images[img.id] = { ...images[img.id], status: 'drawing', note: 'horde' };
-                report();
-                got = await drawOne(img, kind, style, 'horde');
-              }
-            }
-            images[img.id] = { status: 'done', url: got.url, kind, description: img.description, provider: got.provider };
-          } catch (err) {
-            images[img.id] = { status: 'failed', kind, description: img.description, error: err.message };
-          }
-          report();
-        });
-        jobs.push(queue);
-      }
-    };
-    const onText = (piece) => {
-      if (phase !== 'writing' && phase !== 'continuing') phase = 'writing';
-      text += piece;
-      if (!planSeen && /<\/assets>/.test(text)) {
-        planSeen = true;
-        // pictures are drawn on the server, so only when the cloud is reachable
-        if (cloudOK) startImages(parseAnswer(text).plan || {});
-      }
-      report();
-    };
-    const onStatus = (s, who) => { phase = s; if (who) provider = who; report(); };
-    const assetList = Object.entries(assets).map(([id, a]) => ({ id, kind: a.kind, description: a.description }));
-
-    const runCloud = async () => {
-      let ended;
-      try {
-        ended = await streamOnce({ prompt, code, assets: assetList, fix, patch, premium, ultra, job: job || undefined }, onText, onStatus, signal, onJob);
-      } catch (err) {
-        // today's Ultra builds are used up: carry on with the regular AI
-        if (err.code !== 'ultra_quota' || text.trim()) throw err;
-        ultra = false;
-        note = '🚀 ' + err.message;
-        ended = await streamOnce({ prompt, code, assets: assetList, fix, patch, premium, job: job || undefined }, onText, onStatus, signal, onJob);
-      }
-      if (patch) return;
-      // A long answer can outlast one server request: ask the AI to carry on from where it stopped.
-      for (let i = 0; i < 3 && ended !== 'end_turn' && !parseAnswer(text).complete; i++) {
-        phase = 'continuing';
-        report();
-        ended = await streamOnce({ prompt, code, assets: assetList, partial: text, fix, premium, ultra, job: job || undefined }, onText, onStatus, signal, onJob);
-      }
-    };
-    const runDevice = async () => {
-      provider = 'device';
-      phase = 'loading';
-      report();
-      await device.generate({
-        key: deviceKey,
-        user: deviceRequest(prompt, code, assetList, patch),
-        onText,
-        onProgress: (l) => { load = l; if (phase === 'loading') report(); },
-        signal,
-      });
-    };
-
-    // Ultra team: a designer plans, three different models build at once, and the best version wins.
-    const runTeam = async () => {
-      phase = 'planning'; provider = 'team'; report();
-      const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'code', ultra: true, stage: 'plan', prompt }), signal });
-      if (!res.ok) throw await failure(res);
-      const plan = await res.json();
-      planMessage = plan.message || '';
-      planSeen = true;
-      startImages(plan.assets || {});
-      const planImages = (plan.assets?.images || []).filter(i => i && i.id).map(i => ({ id: i.id, kind: i.kind, description: i.description }));
-      team = TEAM_LABELS.map(label => ({ label, text: '', state: 'waiting' }));
-      phase = 'team'; report();
-      let last = 0;
-      const tick = () => { if (Date.now() - last > 300) { last = Date.now(); report(); } };
-      // once one builder is done, the others get TEAM_GRACE_MS more; whoever is still writing then drops out
-      let graceTimer = null;
-      const stops = team.map(() => new AbortController());
-      signal?.addEventListener('abort', () => stops.forEach(c => c.abort()));
-      const firstDone = () => {
-        if (graceTimer) return;
-        graceTimer = setTimeout(() => team.forEach((m, i) => { if (m.state === 'writing' || m.state === 'waiting') { m.state = 'slow'; stops[i].abort(); } }), TEAM_GRACE_MS);
-      };
-      await Promise.all(team.map(async (m, i) => {
-        const payload = { prompt, ultra: true, stage: 'build', builder: i, plan: plan.plan, planImages };
-        const add = (piece) => { m.text += piece; if (m.state === 'waiting') m.state = 'writing'; tick(); };
-        try {
-          let ended = await streamOnce(payload, add, () => {}, stops[i].signal);
-          for (let k = 0; k < 2 && ended !== 'end_turn' && !parseAnswer(m.text).complete; k++) {
-            ended = await streamOnce({ ...payload, partial: m.text }, add, () => {}, stops[i].signal);
-          }
-          m.state = parseAnswer(m.text).complete || (ended === 'end_turn' && parseAnswer(m.text).html.trim()) ? 'done' : 'failed';
-          if (m.state === 'done') firstDone();
-        } catch (err) {
-          if (signal?.aborted) throw err;
-          if (m.state !== 'slow') { m.state = 'failed'; m.error = err.message; }
-        }
-        report();
-      }));
-      clearTimeout(graceTimer);
-      const built = team.filter(m => m.state === 'done');
-      if (!built.length) throw new Error(team.map(m => m.error).filter(Boolean)[0] || 'אף אחד מהבונים לא סיים');
-      // the judge: play every version and score it (no errors, shows its pictures, complete, detailed)
-      phase = 'judging'; report();
-      const ready = collect();
-      await Promise.all(built.map(async (m) => {
-        const a = parseAnswer(m.text);
-        m.errors = await testRun(withAssets(a.html, ready), SANDBOX);
-        m.lines = a.html.split('\n').length;
-        m.score = (a.complete ? 20 : -40) - m.errors.length * 25 + Math.min(m.lines, 700) / 10;
-      }));
-      const winner = built.sort((a, b) => b.score - a.score)[0];
-      winner.state = 'winner';
-      text = /<message>/.test(winner.text) ? winner.text : `<message>${planMessage}</message>\n${winner.text}`;
-      const answer = parseAnswer(text);
-      phase = 'drawing'; report();
-      const allDone = Promise.all(jobs);
-      await Promise.race([allDone, new Promise(r => setTimeout(r, PICTURE_WAIT_MS))]);
-      const waiting = Object.values(images).some(i => i.status === 'drawing');
-      phase = 'done'; report();
-      const summary = team.map(m => `${m.label} ${m === winner ? '🏆' : m.state === 'failed' ? '❌' : m.state === 'slow' ? '🐢' : m.errors?.length ? '⚠️' : '✅'}`).join(' · ');
-      return {
-        message: planMessage || answer.message, code: answer.html, assets: collect(), images, cut: !answer.complete, provider: 'team', job: '', team,
-        note: `🏆 שלושה מודלים בנו גרסאות במקביל (${summary}), והגרסה של ${winner.label} ניצחה.`,
-        pending: waiting ? allDone.then(() => { report(); return collect(); }) : null,
-      };
-    };
-    if (ultra && !code && cloudOK && where !== 'device') {
-      try {
-        return await runTeam();
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        if (err.code === 'ultra_quota') { ultra = false; note = '🚀 ' + err.message; }
-        else note = `🚀 הצוות לא הצליח הפעם (${err.message}), אז מודל אחד בנה את זה.`;
-        team = null; text = ''; phase = 'thinking'; report();
-      }
-    }
-
-    if (where === 'device') await runDevice();
-    else if (where === 'auto' && deviceReady && !cloudOK) await runDevice();
-    else {
-      if (!cloudOK) throw Object.assign(new Error(navigator.onLine ? 'צריך להתחבר כדי להשתמש ב-AI בענן' : 'אין חיבור לאינטרנט'), { code: 'login' });
-      try {
-        await runCloud();
-      } catch (err) {
-        // the cloud couldn't start (daily limit, server down...): the device model takes over
-        if (where !== 'auto' || !deviceReady || text.trim() || signal?.aborted) throw err;
-        note = err.message;
-        await runDevice();
-      }
-    }
-    if (patch) {
-      const patched = applyPatches(code, text);
-      // the patch did not fit the code: ask for the whole file instead
-      if (!patched) return build({ ...opts, full: true, job });
-      const message = (text.match(/<message>([\s\S]*?)<\/message>/) || [])[1]?.trim() || '';
-      phase = 'done';
-      report();
-      return { message, code: patched, assets: { ...assets }, images: {}, cut: false, provider, note, job, patched: true };
-    }
-    const answer = parseAnswer(text);
-    if (!answer.html.trim()) throw new Error(answer.message || 'ה-AI לא החזיר קוד. נסה לנסח אחרת');
-    phase = 'drawing';
-    report();
-    // Pictures can be slow (free services queue up). Wait a little, then finish with what's ready;
-    // the rest arrive through `pending` and are added to the game when they're done.
-    const allDone = Promise.all(jobs);
-    await Promise.race([allDone, new Promise(r => setTimeout(r, PICTURE_WAIT_MS))]);
-    const waiting = Object.values(images).some(i => i.status === 'drawing');
-    phase = 'done';
-    report();
-    return {
-      message: answer.message, code: answer.html, assets: collect(), images, cut: !answer.complete, provider, note, job,
-      pending: waiting ? allDone.then(() => { report(); return collect(); }) : null,
-    };
-  }
-
   // ---------- builds that run on the server by themselves (the app may close meanwhile) ----------
   /** Asks the server to build. Answers right away with the build's number; the server does the rest. */
-  async function startJob({ prompt, code = '', assets = {}, projectId, level = 'normal', fix = false }) {
-    const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'job-start', prompt, code, assets, projectId, level, fix }) });
+  async function startJob({ prompt, code = '', assets = {}, projectId, fix = false }) {
+    const res = await fetch(url, { method: 'POST', headers: await headers(), body: JSON.stringify({ action: 'job-start', prompt, code, assets, projectId, fix }) });
     if (!res.ok) throw await failure(res);
-    return res.json(); // { job, level, mode, note }
+    return res.json(); // { job, mode, paid, team }
   }
 
   async function jobAction(action, job) {
@@ -406,7 +78,7 @@ export function createAI(cloud) {
     if (!res.ok) throw await failure(res);
   }
 
-  const JOB_COLUMNS = 'id,project_id,status,stage,mode,level,fix,message,images,provider,note,error,fixes,updated_at,created_at';
+  const JOB_COLUMNS = 'id,project_id,status,stage,mode,paid,fix,message,images,provider,note,error,fixes,team,updated_at,created_at';
   async function readJob(id, withCode = false) {
     const [{ data: job, error }, { data: parts }] = await Promise.all([
       cloud.client.from('ai_jobs').select(JOB_COLUMNS + (withCode ? ',html,assets' : '')).eq('id', id).maybeSingle(),
@@ -459,19 +131,21 @@ export function createAI(cloud) {
     }
   }
 
-  /** What a server build is doing, in the same shape build() reports. */
+  /** What a server build is doing: the team's roles, for the progress bubble. */
   function progressOf(job, parts) {
-    const team = job.mode === 'team' ? parts.map(p => ({ label: p.label, state: p.status, lines: p.lines, text: '' })) : null;
-    const settled = parts.length && parts.every(p => !['waiting', 'writing'].includes(p.status));
-    const writer = parts[0];
+    const builders = parts.filter(p => p.part < 100);
+    const reviewers = parts.filter(p => p.part >= 100);
+    const settled = builders.length && builders.every(p => !['waiting', 'writing'].includes(p.status));
+    const writer = builders[0];
     const phase = {
       start: job.mode === 'team' ? 'planning' : job.fix ? 'fixing' : 'thinking',
-      building: job.mode === 'team' ? (settled ? 'judging' : 'team') : settled ? 'checking' : job.fix ? 'fixing' : writer?.lines ? 'writing' : 'thinking',
-      checking: 'checking', final: 'saving', pictures: 'drawing',
+      building: settled ? (job.mode === 'team' ? 'judging' : 'reading') : job.mode === 'team' ? 'team' : job.fix ? 'fixing' : writer?.lines ? 'writing' : 'thinking',
+      reviewing: 'reviewing', checking: 'checking', final: 'saving', pictures: 'drawing',
     }[job.stage] || 'done';
+    const people = (list) => list.map(p => ({ label: p.label, state: p.status, lines: p.lines, text: '' }));
     return {
-      phase, provider: job.mode === 'team' ? 'team' : writer?.provider || job.provider, team, premium: job.level === 'premium',
-      lines: job.mode === 'team' ? 0 : writer?.lines || 0, message: job.message, images: job.images || {}, html: job.html || '',
+      phase, provider: writer?.provider || job.provider, team: job.mode === 'team' ? people(builders) : null, reviewers: people(reviewers),
+      lines: job.mode === 'team' ? 0 : writer?.lines || 0, message: job.message, images: job.images || {}, html: job.html || '', paid: job.paid,
     };
   }
 
@@ -492,7 +166,7 @@ export function createAI(cloud) {
     return changed ? withAssets(code, assets) : null;
   }
 
-  return { build, startJob, jobAction, readJob, runningJobs, watchJob, progressOf, polishPictures };
+  return { startJob, jobAction, readJob, runningJobs, watchJob, progressOf, polishPictures };
 }
 
 // ---------- testing a game for errors ----------
@@ -544,72 +218,6 @@ export function testRun(html, sandbox) {
 }
 
 // ---------- pictures ----------
-/** The same picture request the server sends, for drawing straight from the browser. */
-function imagePrompt(desc, kind, style) {
-  style = style || 'bright, friendly cartoon game art';
-  return kind === 'background'
-    ? `${desc}. Art style: ${style}. A wide video game background scene with no characters, no text, no letters, no logos.`
-    : `${desc}. Art style: ${style}. A single game sprite, centered, the whole object visible with some empty space around it, isolated on a flat solid pure magenta (#FF00FF) background. No ground shadow, no text, no letters, no logos.`;
-}
-
-/** AI Horde: a volunteer network, free and without an account. A picture can take a minute or more. */
-async function drawWithHorde(desc, kind, style, signal) {
-  const base = 'https://aihorde.net/api/v2';
-  const headers = { apikey: '0000000000', 'Client-Agent': 'app-builder:1.0:anonymous', 'Content-Type': 'application/json' };
-  const [width, height] = kind === 'background' ? [768, 448] : [512, 512];
-  const start = await fetch(`${base}/generate/async`, {
-    method: 'POST', headers, signal,
-    body: JSON.stringify({ prompt: imagePrompt(String(desc).slice(0, 700), kind, style), params: { width, height, steps: 20, n: 1 }, nsfw: false, censor_nsfw: true, r2: true }),
-  });
-  if (!start.ok) throw new Error(`AI Horde HTTP ${start.status}`);
-  const { id } = await start.json();
-  if (!id) throw new Error('AI Horde did not start');
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r, j) => { const t = setTimeout(r, 5000); signal?.addEventListener('abort', () => { clearTimeout(t); j(new Error('הבנייה נעצרה.')); }); });
-    const check = await (await fetch(`${base}/generate/check/${id}`, { headers, signal })).json();
-    if (check.faulted) throw new Error('AI Horde failed');
-    if (!check.done) continue;
-    const status = await (await fetch(`${base}/generate/status/${id}`, { headers, signal })).json();
-    const g = status.generations?.[0];
-    if (!g?.img || g.censored) throw new Error('AI Horde returned no picture');
-    if (!g.img.startsWith('http')) return { mime: 'image/webp', b64: g.img, provider: 'horde' };
-    try {
-      const res = await fetch(g.img, { signal });
-      const blob = await res.blob();
-      const b64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = reject; r.readAsDataURL(blob); });
-      return { mime: blob.type || 'image/webp', b64, provider: 'horde' };
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      return { direct: g.img }; // the browser may not let the page read it; the game can still show it
-    }
-  }
-  throw new Error('AI Horde took too long');
-}
-
-/** Draws with Pollinations from the user's own browser (free, no account), when the server can't. */
-async function drawInBrowser(desc, kind, style, signal) {
-  const [w, h] = kind === 'background' ? [1024, 576] : [768, 768];
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt(String(desc).slice(0, 800), kind, style))}?width=${w}&height=${h}&nologo=true&safe=true&private=true&model=flux&seed=${Math.floor(Math.random() * 1e6)}`;
-  let res;
-  try {
-    res = await fetch(url, { signal });
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    // the browser may not let the page read the picture; a game can still show it
-    return { direct: url };
-  }
-  if (!res.ok) throw new Error(`Pollinations HTTP ${res.status}`);
-  const blob = await res.blob();
-  if (!blob.type.startsWith('image/')) throw new Error('Pollinations answered without a picture');
-  const b64 = await new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(',')[1]);
-    r.onerror = () => reject(new Error('could not read the picture'));
-    r.readAsDataURL(blob);
-  });
-  return { mime: blob.type, b64, provider: 'pollinations' };
-}
-
 function loadImage(out) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -617,17 +225,6 @@ function loadImage(out) {
     img.onerror = () => reject(new Error('הציור שהתקבל פגום'));
     img.src = `data:${out.mime};base64,${out.b64}`;
   });
-}
-
-/** Scales a picture down; cropBottom (0..1) cuts a strip off the bottom, where some services stamp their name. */
-async function shrink(out, max, type, cropBottom = 0) {
-  const img = await loadImage(out);
-  const srcH = Math.round(img.height * (1 - cropBottom));
-  const k = Math.min(1, max / Math.max(img.width, srcH));
-  const c = document.createElement('canvas');
-  c.width = Math.round(img.width * k); c.height = Math.round(srcH * k);
-  c.getContext('2d').drawImage(img, 0, 0, img.width, srcH, 0, 0, c.width, c.height);
-  return new Promise(r => c.toBlob(r, type, 0.85));
 }
 
 /**
