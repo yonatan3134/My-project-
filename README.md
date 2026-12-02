@@ -8,3 +8,7 @@ Building a game
 ## app-builder
 
 ✨ בונה האפליקציות: בונים אפליקציות, משחקים ואתרים עם בלוקים או עם עוזר שמבין עברית, בלי אינטרנט ובלי מפתחות. פרטים: [app-builder/README.md](app-builder/README.md)
+
+## free-ai
+
+🦙🌐 צ'אט AI שרץ על המחשב שלך עם מודל קוד פתוח בלי צנזורה, ומחפש באינטרנט. פרטים: [free-ai/README.md](free-ai/README.md)
