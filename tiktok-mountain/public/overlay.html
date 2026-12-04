@@ -12,15 +12,18 @@
   @keyframes shake { 0%,100%{transform:none} 20%{transform:translate(-1.2vh,.6vh)} 40%{transform:translate(1vh,-.8vh)} 60%{transform:translate(-.8vh,-.4vh)} 80%{transform:translate(.6vh,.6vh)} }
   svg.scene { position: absolute; inset: 0; width: 100%; height: 100%; }
   .cloud { animation: drift linear infinite; }
-  @keyframes drift { from{transform:translateX(-400px)} to{transform:translateX(1400px)} }
+  @keyframes drift { from{transform:translateX(-1600px)} to{transform:translateX(2600px)} }
   .twinkle { animation: twinkle 3s ease-in-out infinite; }
   @keyframes twinkle { 50%{opacity:.25} }
+  .mark.lit rect { fill: #ffb400; stroke: #fff6c2; } .mark.lit text { fill: #2b1a00; }
+  .mark.lit { animation: glow 1.4s ease-in-out 3; }
+  @keyframes glow { 50%{filter: drop-shadow(0 0 14px #ffd54a)} }
   .flag { animation: wave 1.6s ease-in-out infinite; transform-origin: 0 0; }
   @keyframes wave { 50%{transform:skewY(6deg) scaleX(.92)} }
 
   canvas.fx { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
   #climbers { position: absolute; inset: 0; z-index: 1; }
-  .climber { position: absolute; transform: translate(-50%, -100%); transition: left 1.4s cubic-bezier(.3,1.3,.5,1), top 1.4s cubic-bezier(.3,1.3,.5,1); display: flex; flex-direction: column; align-items: center; }
+  .climber { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; }
   .climber .av { width: 7vh; height: 7vh; border-radius: 50%; border: .5vh solid #fff; background: #555 center/cover; display: grid; place-items: center; font-weight: 900; font-size: 3.2vh; box-shadow: 0 .6vh 1.4vh #0008; transition: width .4s, height .4s; }
   .climber .tag { margin-top: .4vh; background: #000c; border-radius: .8vh; padding: .2vh 1vh; font-size: 1.9vh; font-weight: 700; white-space: nowrap; max-width: 22vh; overflow: hidden; text-overflow: ellipsis; }
   .climber .tag i { font-style: normal; color: #ffd54a; }
@@ -56,6 +59,9 @@
   .toasts { position: absolute; left: 50%; top: 27vh; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: .8vh; pointer-events: none; z-index: 3; }
   .toasts div { background: linear-gradient(90deg, #ff2e63, #ff8a00); padding: 1vh 2.4vh; border-radius: 99vh; font-size: 2.2vh; font-weight: 800; display: flex; gap: 1vh; align-items: center; box-shadow: 0 .6vh 2vh #0008; animation: toast 3.4s forwards; white-space: nowrap; }
   .toasts img { height: 3.4vh; }
+  .toasts div.gold { background: linear-gradient(90deg, #b8860b, #ffb400); color: #2b1a00; }
+  .toasts div.blue { background: linear-gradient(90deg, #1565c0, #29b6f6); }
+  .toasts div.green { background: linear-gradient(90deg, #00897b, #43a047); }
   @keyframes toast { 0%{opacity:0; transform:translateY(-2vh) scale(.8)} 10%{opacity:1; transform:none} 82%{opacity:1} 100%{opacity:0; transform:translateY(-2vh)} }
 
   .banner { position: absolute; left: 50%; top: 42vh; transform: translate(-50%, -50%); z-index: 7; pointer-events: none; text-align: center; display: none; }
@@ -81,6 +87,8 @@
   .card h2 { margin: 1vh 0; font-size: 4.4vh; }
   .card p { margin: .8vh 0; font-size: 2.8vh; }
   .card .money { white-space: nowrap; font-size: 5.2vh; font-weight: 900; color: #ffd54a; margin: 1vh 0; }
+  #fans { margin-top: 2vh; font-size: 2.3vh; }
+  #fans h3 { margin: 0 0 .6vh; color: #ffd54a; font-size: 2.6vh; }
   .rules { text-align: right; display: inline-block; font-size: 2.5vh; line-height: 1.7; margin-top: 1vh; }
   @keyframes fade { from{opacity:0} }
   @keyframes pop { from{transform:scale(.3); opacity:0} }
@@ -98,17 +106,20 @@
     <radialGradient id="moonGlow"><stop offset="0" stop-color="#fff6d8" stop-opacity=".55"/><stop offset="1" stop-color="#fff6d8" stop-opacity="0"/></radialGradient>
     <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d7a4a"/><stop offset="1" stop-color="#14402a"/></linearGradient>
   </defs>
-  <rect y="-350" width="1000" height="1950" fill="url(#sky)"/>
+  <rect x="-3000" y="-350" width="7000" height="1950" fill="url(#sky)"/>
   <g id="stars" fill="#fff"></g>
   <circle cx="800" cy="-150" r="160" fill="url(#moonGlow)"/>
   <circle cx="800" cy="-150" r="55" fill="#fff6d8"/>
   <circle cx="780" cy="-165" r="10" fill="#e8dcb8"/><circle cx="820" cy="-130" r="7" fill="#e8dcb8"/>
 
-  <path d="M-80 1600 L120 980 L240 1120 L360 900 L520 1150 L700 880 L860 1080 L1080 820 L1080 1600Z" fill="url(#far2)" opacity=".55"/>
-  <path d="M-80 1600 L80 1120 L230 1300 L420 1050 L600 1300 L800 1060 L1080 1300 L1080 1600Z" fill="url(#far)" opacity=".8"/>
+  <g id="ranges">
+    <path d="M-80 1600 L120 980 L240 1120 L360 900 L520 1150 L700 880 L860 1080 L1080 820 L1080 1600Z" fill="url(#far2)" opacity=".55"/>
+    <path d="M-80 1600 L80 1120 L230 1300 L420 1050 L600 1300 L800 1060 L1080 1300 L1080 1600Z" fill="url(#far)" opacity=".8"/>
+  </g>
+  <use href="#ranges" x="-1100"/><use href="#ranges" x="1100"/><use href="#ranges" x="-2200"/><use href="#ranges" x="2200"/>
 
-  <g class="cloud" style="animation-duration:70s"><ellipse cx="0" cy="120" rx="120" ry="34" fill="#fff" opacity=".18"/><ellipse cx="60" cy="100" rx="80" ry="30" fill="#fff" opacity=".18"/></g>
-  <g class="cloud" style="animation-duration:95s;animation-delay:-40s"><ellipse cx="0" cy="430" rx="150" ry="36" fill="#fff" opacity=".14"/><ellipse cx="-70" cy="410" rx="80" ry="28" fill="#fff" opacity=".14"/></g>
+  <g class="cloud" style="animation-duration:150s"><ellipse cx="0" cy="120" rx="120" ry="34" fill="#fff" opacity=".18"/><ellipse cx="60" cy="100" rx="80" ry="30" fill="#fff" opacity=".18"/></g>
+  <g class="cloud" style="animation-duration:200s;animation-delay:-90s"><ellipse cx="0" cy="430" rx="150" ry="36" fill="#fff" opacity=".14"/><ellipse cx="-70" cy="410" rx="80" ry="28" fill="#fff" opacity=".14"/></g>
 
   <!-- main mountain: lit side and shadow side -->
   <path d="M40 1600 L500 250 L500 1600Z" fill="url(#rockL)"/>
@@ -127,7 +138,7 @@
     <circle cx="0" cy="-128" r="8" fill="#ffd54a"/>
   </g>
 
-  <path d="M-80 1600 L-80 1470 Q250 1415 500 1478 T1080 1440 L1080 1600Z" fill="url(#grass)"/>
+  <path d="M-3000 1600 L-3000 1460 Q-1250 1430 -80 1470 Q250 1415 500 1478 T1080 1440 Q2500 1430 4000 1460 L4000 1600Z" fill="url(#grass)"/>
   <g id="trees" fill="#0f3a24"></g>
 </svg>
 
@@ -157,6 +168,7 @@
     🏁 <b id="waitGoal"></b> מטבעות = פסגה<br>
     💰 הראשון בפסגה זוכה <b id="waitShare"></b>
   </div>
+  <div id="fans"></div>
 </div></div>
 
 <div class="panel" id="win"><div class="card gold">
@@ -166,6 +178,7 @@
   <p id="winShare"></p>
   <div class="money">💰 <span id="winPrize"></span> מטבעות</div>
   <p style="opacity:.8">מבין <span id="winTotal"></span> מטבעות שנשלחו בסיבוב</p>
+  <p id="nextIn" style="color:#9fdcff;font-weight:800"></p>
 </div></div>
 </div>
 <canvas class="fx" id="fx"></canvas>
@@ -201,25 +214,26 @@ function pointAt(f) {
   return TRAIL[TRAIL.length - 1];
 }
 const NS = 'http://www.w3.org/2000/svg';
-for (let i = 0; i < 90; i++) {
+for (let i = 0; i < 260; i++) {
   const c = document.createElementNS(NS, 'circle');
-  c.setAttribute('cx', Math.random() * 1000); c.setAttribute('cy', Math.random() * 950 - 350); c.setAttribute('r', Math.random() * 2.2 + .4);
+  c.setAttribute('cx', Math.random() * 4000 - 1500); c.setAttribute('cy', Math.random() * 950 - 350); c.setAttribute('r', Math.random() * 2.2 + .4);
   if (i % 3 === 0) { c.classList.add('twinkle'); c.style.animationDelay = (-Math.random() * 3) + 's'; }
   $('stars').appendChild(c);
 }
-for (let i = 0; i < 16; i++) {
-  const x = (i * 71 + 20) % 1060 - 30, y = 1490 + (i % 4) * 22, h = 50 + (i % 3) * 18;
+for (let i = 0; i < 60; i++) {
+  const x = (i * 71 + 20) % 4000 - 1500, y = 1490 + (i % 4) * 22, h = 50 + (i % 3) * 18;
   const t = document.createElementNS(NS, 'path');
   t.setAttribute('d', `M${x} ${y} L${x + h * .32} ${y - h} L${x + h * .64} ${y}Z`);
   $('trees').appendChild(t);
 }
 let marksFor = null;
+const litMarks = new Set();
 function drawMarks(summit) {
   if (marksFor === summit) return;
   marksFor = summit;
-  $('marks').innerHTML = [.25, .5, .75].map(f => {
+  $('marks').innerHTML = [.25, .5, .75].map((f, i) => {
     const [x, y] = pointAt(f);
-    return `<g transform="translate(${x} ${y})"><rect x="-42" y="-62" width="84" height="34" rx="8" fill="#5a3a1a" stroke="#2b1a0a" stroke-width="3"/><line x1="0" y1="-28" x2="0" y2="0" stroke="#2b1a0a" stroke-width="5"/><text y="-38" text-anchor="middle" font-size="22" font-weight="800" fill="#ffe7a8">${fmt(summit * f)}</text></g>`;
+    return `<g transform="translate(${x} ${y})" id="mark${i}" class="mark${litMarks.has(i) ? ' lit' : ''}"><rect x="-42" y="-62" width="84" height="34" rx="8" fill="#5a3a1a" stroke="#2b1a0a" stroke-width="3"/><line x1="0" y1="-28" x2="0" y2="0" stroke="#2b1a0a" stroke-width="5"/><text y="-38" text-anchor="middle" font-size="22" font-weight="800" fill="#ffe7a8">${fmt(summit * f)}</text></g>`;
   }).join('');
 }
 function toScreen([x, y]) {
@@ -238,7 +252,7 @@ function burst(x, y, n) {
     parts.push({ kind: 'spark', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 3, life: 60 + Math.random() * 40, size: 3 + Math.random() * 5, c: COLORS[i % COLORS.length] });
   }
 }
-function hearts(x, y, n) { for (let i = 0; i < n; i++) parts.push({ kind: 'heart', x: x + (Math.random() - .5) * 40, y, vx: (Math.random() - .5) * 1.5, vy: -2 - Math.random() * 2, life: 70 + Math.random() * 30, size: 18 + Math.random() * 14 }); }
+function hearts(x, y, n, life = 85) { for (let i = 0; i < n; i++) parts.push({ kind: 'heart', x: x + (Math.random() - .5) * 40, y, vx: (Math.random() - .5) * 1.5, vy: -2 - Math.random() * 2, life: life + Math.random() * 40, size: 18 + Math.random() * 14 }); }
 let confettiUntil = 0;
 function confetti(ms = 7000) { confettiUntil = Date.now() + ms; }
 (function frame() {
@@ -289,7 +303,7 @@ const MAX_ON_MOUNTAIN = 10;
 function render() {
   if (!state) return;
   const g = state.game, s = g.settings;
-  if (g.round !== lastRound) { lastRound = g.round; lastLeader = null; hotAnnounced.clear(); for (const el of nodes.values()) el.remove(); nodes.clear(); }
+  if (g.round !== lastRound) { lastRound = g.round; lastLeader = null; hotAnnounced.clear(); litMarks.clear(); marksFor = null; for (const el of nodes.values()) el.remove(); nodes.clear(); }
   $('title').textContent = '🏔️ ' + s.title;
   document.title = s.title;
   $('goal').textContent = fmt(s.summitCoins);
@@ -303,6 +317,8 @@ function render() {
   $('waitTitle').textContent = s.title;
   $('waitGoal').textContent = fmt(s.summitCoins);
   $('waitShare').textContent = shareWords(s.prizeShare) + ' מהמטבעות';
+  const fans = (state.supporters || []).slice(0, 3);
+  $('fans').innerHTML = fans.length ? '<h3>🏅 תומכי העל</h3>' + fans.map((f, i) => `${['🥇','🥈','🥉'][i]} <bdi>${esc(f.name)}</bdi> - ${fmt(f.coins)} מטבעות${f.wins ? ` · ${f.wins} 🏆` : ''}`).join('<br>') : '';
   $('waiting').classList.toggle('show', g.status === 'waiting' || (g.status === 'finished' && !g.winner));
 
   const top = g.ranking.slice(0, MAX_ON_MOUNTAIN);
@@ -342,9 +358,19 @@ function render() {
     }
     if (!found && best) { x = best[0]; y = best[1]; }
     placed.push([x, y]);
-    el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.zIndex = 100 - i;
+    el._t = { f: Math.min(f, 1), dx: x - baseX, dy: y - baseY }; // where the climber should walk to
+    if (el._f === undefined) { el._f = 0; el._dx = 0; el._dy = 0; }
+    el.style.zIndex = 100 - i;
+    // checkpoints: the first climber to pass a sign lights it up
+    [.25, .5, .75].forEach((m, mi) => {
+      if (f >= m && g.status === 'running' && !litMarks.has(mi)) {
+        litMarks.add(mi); marksFor = null;
+        setTimeout(() => { addToast(`🚩 <bdi>${esc(c.name)}</bdi> הגיע ראשון ל-${fmt(s.summitCoins * m)}!`, 'gold'); sfx.lead(); }, 1500);
+      }
+    });
   });
 
+  drawMarks(s.summitCoins);
   $('board').innerHTML = g.ranking.slice(0, 3).map(c =>
     `<li><bdi>${esc(c.name)}</bdi> - <span>${Math.min(100, Math.floor(c.coins / s.summitCoins * 100))}%</span></li>`).join('') || '<li style="list-style:none;opacity:.7">עוד אין מטפסים</li>';
 
@@ -391,6 +417,8 @@ function animateNumber(el, from, to) {
 
 function tickTimer() {
   const g = state?.game, pill = $('timerPill');
+  const next = state?.nextRoundAt ? Math.max(0, Math.ceil((state.nextRoundAt - (Date.now() + clockOffset)) / 1000)) : null;
+  $('nextIn').textContent = next !== null && g?.status === 'finished' ? `⏳ סיבוב חדש מתחיל בעוד ${next} שניות` : '';
   if (!g || g.status !== 'running' || !g.endsAt) { pill.style.display = 'none'; return; }
   const left = Math.max(0, Math.ceil((g.endsAt - (Date.now() + clockOffset)) / 1000));
   pill.style.display = '';
@@ -436,13 +464,33 @@ function nextBanner() {
   setTimeout(nextBanner, 2600);
 }
 
+function addToast(html, kind = '') {
+  const box = document.createElement('div');
+  box.className = kind; box.innerHTML = html;
+  const list = $('toasts'); list.prepend(box); while (list.children.length > 3) list.lastChild.remove();
+  setTimeout(() => box.remove(), 3500);
+}
+
+// likes: hearts float up the sides of the screen. Follows and shares get a thank-you note.
+function showLikes(ev) {
+  if (!state?.game.settings.social) return;
+  const n = Math.min(14, 2 + Math.floor(ev.count / 3));
+  for (let i = 0; i < n; i++) setTimeout(() => {
+    const left = Math.random() < .5;
+    hearts(left ? innerWidth * (.01 + Math.random() * .05) : innerWidth * (.94 + Math.random() * .05), innerHeight * .7, 1, 60);
+  }, i * 90);
+}
+function showSocial(ev) {
+  if (!state?.game.settings.social) return;
+  if (ev.kind === 'follow') addToast(`💙 <bdi>${esc(ev.name)}</bdi> עקב! תודה!`, 'blue');
+  else addToast(`🔁 <bdi>${esc(ev.name)}</bdi> שיתף את הלייב!`, 'green');
+  tone(784, 0, .2); tone(1047, .1, .25);
+}
+
 function showGift(gift) {
   const img = gift.image ? `<img src="${esc(gift.image)}" alt="">` : '🎁';
   const times = gift.count > 1 ? ' x' + gift.count : '';
-  const box = document.createElement('div');
-  box.innerHTML = `${img} <bdi>${esc(gift.name)}</bdi> שלח ${esc(gift.giftName)}${times} ⬆️ +${fmt(gift.coins)}`;
-  const list = $('toasts'); list.prepend(box); while (list.children.length > 3) list.lastChild.remove();
-  setTimeout(() => box.remove(), 3500);
+  addToast(`${img} <bdi>${esc(gift.name)}</bdi> שלח ${esc(gift.giftName)}${times} ⬆️ +${fmt(gift.coins)}`);
 
   // effect at the climber, once it has moved
   setTimeout(() => {
@@ -463,19 +511,48 @@ function showGift(gift) {
   else sfx.small();
 }
 
-addEventListener('resize', () => { resize(); render(); });
+// The scene keeps the whole mountain in view: in portrait it fills the height,
+// in landscape (1920x1080) the sky and hills stretch out to the sides.
+function fitScene() {
+  const svg = $('scene'), a = innerWidth / innerHeight, w = 1950 * a;
+  if (w >= 1000) { svg.setAttribute('viewBox', `${500 - w / 2} -350 ${w} 1950`); svg.setAttribute('preserveAspectRatio', 'xMidYMid meet'); }
+  else { svg.setAttribute('viewBox', '0 -350 1000 1950'); svg.setAttribute('preserveAspectRatio', 'xMidYMid slice'); }
+}
+fitScene();
+addEventListener('resize', () => { fitScene(); resize(); render(); });
+
+// Climbers walk along the trail (around the bends) instead of jumping straight to their spot.
+(function walk() {
+  for (const el of nodes.values()) {
+    const t = el._t; if (!t) continue;
+    el._f += (t.f - el._f) * .045; el._dx += (t.dx - el._dx) * .1; el._dy += (t.dy - el._dy) * .1;
+    if (Math.abs(t.f - el._f) < .0005) el._f = t.f;
+    const [x, y] = toScreen(pointAt(el._f));
+    el.style.left = (x + el._dx) + 'px'; el.style.top = (y + el._dy) + 'px';
+  }
+  requestAnimationFrame(walk);
+})();
 
 // ---------- connection to the program ----------
+let roundStarting = false;
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   let pendingGift = null;
   ws.onmessage = e => {
     const msg = JSON.parse(e.data);
     if (msg.type === 'gift') pendingGift = msg.gift; // the new state comes right after it
+    else if (msg.type === 'like') showLikes(msg);
+    else if (msg.type === 'start') roundStarting = true;
+    else if (msg.type === 'social') showSocial(msg);
     else if (msg.type === 'state') {
       state = msg; clockOffset = msg.now - Date.now();
       if (pendingGift) { showGift(pendingGift); pendingGift = null; } // its banner goes before an "overtook" banner
       render();
+      if (roundStarting) {
+        roundStarting = false;
+        showBanner(`<div class="big">🏁</div><h2>סיבוב ${fmt(msg.game.round)} התחיל!</h2><p>שלחו מתנה כדי לטפס</p>`);
+        sfx.lead();
+      }
       if (!$('ticker').textContent) showTip();
     }
   };

@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS = {
   prizeShare: 1 / 3, // part of the round's coins that goes to the winner
   title: 'מירוץ ההר', // shown at the top of the stream screen
   sound: true, // play sounds on the stream screen
+  autoNextSeconds: 0, // start a new round by itself this many seconds after a win (0 = off)
+  social: true, // show likes, follows and shares on the stream screen
 };
 
 export function createGame(settings = {}) {
@@ -48,6 +50,8 @@ export function updateSettings(game, changes) {
   if (Number.isFinite(changes.prizeShare) && changes.prizeShare > 0 && changes.prizeShare <= 1) s.prizeShare = changes.prizeShare;
   if (typeof changes.title === 'string') s.title = changes.title.trim().slice(0, 40) || DEFAULT_SETTINGS.title;
   if (typeof changes.sound === 'boolean') s.sound = changes.sound;
+  if (typeof changes.social === 'boolean') s.social = changes.social;
+  if (Number.isFinite(changes.autoNextSeconds) && changes.autoNextSeconds >= 0) s.autoNextSeconds = Math.min(600, Math.floor(changes.autoNextSeconds));
   return game;
 }
 

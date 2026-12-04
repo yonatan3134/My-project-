@@ -15,6 +15,7 @@ const dataDir = path.join(dir, 'data');
 const stateFile = path.join(dataDir, 'state.json');
 const winnersFile = path.join(dataDir, 'winners.json');
 const configFile = path.join(dataDir, 'config.json'); // private: never sent to the screens
+const supportersFile = path.join(dataDir, 'supporters.json'); // all-time totals per viewer
 
 // ---------- saved state ----------
 function readJson(file, fallback) {
@@ -37,9 +38,19 @@ game.settings = { ...DEFAULT_SETTINGS, ...(savedGame.settings || {}) };
 let username = savedUsername;
 let winners = readJson(winnersFile, []);
 let config = readJson(configFile, {});
+let supporters = readJson(supportersFile, {});
+let nextRoundTimer = null;
+let nextRoundAt = null;
 
 const save = () => writeJson(stateFile, { ...game, username });
 const saveWinners = () => writeJson(winnersFile, winners);
+const saveSupporters = () => writeJson(supportersFile, supporters);
+
+// Sends a one-off event (likes, follows...) to the screens, without the full state.
+function emit(event) {
+  const text = JSON.stringify(event);
+  for (const client of wss.clients) if (client.readyState === 1) client.send(text);
+}
 
 // ---------- TikTok connection ----------
 let connection = null;
@@ -89,6 +100,15 @@ async function connectTikTok(name) {
       coins: perGift * count,
       count,
     });
+  });
+  conn.on(WebcastEvent.LIKE, (data) => {
+    if (connection === conn) handleLike(data.user?.nickname || data.user?.uniqueId || '', data.likeCount || 1);
+  });
+  conn.on(WebcastEvent.FOLLOW, (data) => {
+    if (connection === conn) emit({ type: 'social', kind: 'follow', name: data.user?.nickname || data.user?.uniqueId || '' });
+  });
+  conn.on(WebcastEvent.SHARE, (data) => {
+    if (connection === conn) emit({ type: 'social', kind: 'share', name: data.user?.nickname || data.user?.uniqueId || '' });
   });
   conn.on(WebcastEvent.STREAM_END, () => {
     if (connection !== conn) return;
@@ -150,8 +170,27 @@ function disconnectTikTok() {
 }
 
 // ---------- game ----------
+// Likes come in many small events; they are added up and sent a few times a second.
+let pendingLikes = 0, likeNames = [], likeTimer = null;
+function handleLike(name, count) {
+  pendingLikes += count;
+  if (name && !likeNames.includes(name)) likeNames.push(name);
+  if (likeTimer) return;
+  likeTimer = setTimeout(() => {
+    emit({ type: 'like', count: pendingLikes, names: likeNames.slice(0, 3) });
+    pendingLikes = 0; likeNames = []; likeTimer = null;
+  }, 400);
+}
+
 function handleGift(gift) {
   const result = addGift(game, gift);
+  if (result.counted) {
+    const s = supporters[gift.userId] || (supporters[gift.userId] = { id: gift.userId, name: gift.name, avatar: '', coins: 0, wins: 0 });
+    s.name = gift.name || s.name;
+    if (gift.avatar) s.avatar = gift.avatar;
+    s.coins += Math.max(0, Math.floor(gift.coins));
+    saveSupporters();
+  }
   console.log(`[gift] ${gift.name}: ${gift.giftName}${gift.count > 1 ? ' x' + gift.count : ''} = ${gift.coins} coins${result.counted ? '' : ' (not counted: no round running)'}`);
   if (!result.counted) return;
   if (result.won) recordWinner();
@@ -165,6 +204,27 @@ function recordWinner() {
   winners = winners.slice(0, 200);
   saveWinners();
   console.log(`\n  *** WINNER: ${game.winner.name} - prize ${game.winner.prize} coins (of ${game.winner.totalCoins}) ***\n`);
+  const s = supporters[game.winner.id];
+  if (s) { s.wins = (s.wins || 0) + 1; saveSupporters(); }
+  scheduleNextRound();
+}
+
+function scheduleNextRound() {
+  clearTimeout(nextRoundTimer);
+  nextRoundAt = null;
+  const seconds = game.settings.autoNextSeconds;
+  if (!seconds) return;
+  nextRoundAt = Date.now() + seconds * 1000;
+  nextRoundTimer = setTimeout(() => newRound(), seconds * 1000);
+}
+
+function newRound() {
+  clearTimeout(nextRoundTimer);
+  nextRoundAt = null;
+  startRound(game);
+  save();
+  console.log(`[round] round ${game.round} started`);
+  broadcast({ type: 'start' });
 }
 
 function endRound() {
@@ -191,6 +251,8 @@ function snapshot() {
     username,
     hasApiKey: Boolean(config.signApiKey),
     winners: winners.slice(0, 30),
+    nextRoundAt,
+    supporters: Object.values(supporters).sort((a, b) => b.coins - a.coins).slice(0, 10),
     unpaid: winners.filter((w) => !w.paid).reduce((sum, w) => sum + w.prize, 0),
     now: Date.now(),
   };
@@ -234,12 +296,12 @@ wss.on('connection', (socket, req) => {
     switch (msg.action) {
       case 'connect': connectTikTok(msg.username); break;
       case 'disconnect': disconnectTikTok(); break;
-      case 'start': startRound(game); save(); console.log(`[round] round ${game.round} started`); broadcast({ type: 'start' }); break;
+      case 'start': newRound(); break;
       case 'stop': endRound(); break;
       case 'settings':
         updateSettings(game, {
           summitCoins: Number(msg.summitCoins), roundSeconds: Number(msg.roundSeconds), prizeShare: Number(msg.prizeShare),
-          title: msg.title, sound: msg.sound,
+          title: msg.title, sound: msg.sound, social: msg.social, autoNextSeconds: Number(msg.autoNextSeconds),
         });
         save(); broadcast(); break;
       case 'api-key':
@@ -252,6 +314,11 @@ wss.on('connection', (socket, req) => {
         break;
       }
       case 'clear-winners': winners = []; saveWinners(); broadcast(); break;
+      case 'clear-supporters': supporters = {}; saveSupporters(); broadcast(); break;
+      case 'cancel-next': clearTimeout(nextRoundTimer); nextRoundAt = null; broadcast(); break;
+      case 'test-like': handleLike(String(msg.name || 'צופה').slice(0, 30), 15); break;
+      case 'test-follow': emit({ type: 'social', kind: 'follow', name: String(msg.name || 'צופה חדש').slice(0, 30) }); break;
+      case 'test-share': emit({ type: 'social', kind: 'share', name: String(msg.name || 'צופה').slice(0, 30) }); break;
       case 'test-gift': {
         const name = String(msg.name || `צופה ${++testCounter}`).slice(0, 30);
         handleGift({ userId: 'test-' + name, name, giftName: String(msg.giftName || 'מתנה').slice(0, 30), coins: Number(msg.coins) || 1, image: '', count: 1 });

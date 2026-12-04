@@ -85,6 +85,7 @@
   <section>
     <h2>2. הסיבוב</h2>
     <p>מצב: <b id="roundStatus"></b> <span id="timeLeft" class="muted"></span></p>
+    <p id="nextBox" style="display:none">⏳ <span id="nextText"></span> <button class="small" onclick="send({action:'cancel-next'})">בטל</button></p>
     <div class="stats">
       <div class="stat"><b id="total">0</b><span>מטבעות בסיבוב</span></div>
       <div class="stat"><b id="prize">0</b><span>הפרס לזוכה</span></div>
@@ -106,7 +107,10 @@
     <input id="minutes" type="number" min="0" step="0.5">
     <label for="share">החלק של הזוכה מהמטבעות, באחוזים (33.33 = שליש)</label>
     <input id="share" type="number" min="1" max="100" step="0.01">
+    <label for="autoNext">סיבוב חדש מתחיל לבד אחרי ניצחון, בעוד כמה שניות (0 = רק כשלוחצים)</label>
+    <input id="autoNext" type="number" min="0" max="600" step="5">
     <label class="check"><input id="sound" type="checkbox"> צלילים במסך השידור</label>
+    <label class="check"><input id="social" type="checkbox"> להציג לייקים, עוקבים ושיתופים על המסך</label>
     <div class="row"><button onclick="saveSettings()">💾 שמור הגדרות</button></div>
     <p class="muted">שינוי של הטיימר נכנס לתוקף בסיבוב הבא.</p>
   </section>
@@ -124,6 +128,11 @@
       <button onclick="test(500,'אריה')">🦁 500</button>
     </div>
     <div class="row"><button onclick="rush()">🌪️ הדמיה של לייב עמוס (20 מתנות)</button></div>
+    <div class="row">
+      <button class="small" onclick="send({action:'test-like', name: testName()})">❤️ לייקים</button>
+      <button class="small" onclick="send({action:'test-follow', name: testName()})">💙 עוקב חדש</button>
+      <button class="small" onclick="send({action:'test-share', name: testName()})">🔁 שיתוף</button>
+    </div>
   </section>
 
   <section class="wide">
@@ -140,6 +149,13 @@
   </section>
 
   <section class="wide">
+    <h2>🏅 תומכי העל (מכל הסיבובים)</h2>
+    <p class="muted">שלושת הראשונים מופיעים במסך הפתיחה של כל סיבוב, וזה מעודד צופים לחזור ולתמוך.</p>
+    <table><thead><tr><th>#</th><th>צופה</th><th>מטבעות בסך הכול</th><th>ניצחונות</th></tr></thead><tbody id="fans"></tbody></table>
+    <div class="row"><button class="small" onclick="if(confirm('לאפס את טבלת תומכי העל?')) send({action:'clear-supporters'})">🗑️ אפס טבלה</button></div>
+  </section>
+
+  <section class="wide">
     <h2>📺 איך מוסיפים את המסך לשידור</h2>
     <p>הכתובת של מסך השידור: <code id="overlayUrl"></code> <button class="small" onclick="copyUrl()">📋 העתק</button> <a id="overlayLink" target="_blank">פתח</a></p>
     <b>TikTok LIVE Studio</b>
@@ -147,6 +163,7 @@
       <li>לוחצים על "Add source" (הוספת מקור) ובוחרים <b>Link</b> או <b>Browser</b>.</li>
       <li>מדביקים את הכתובת למעלה.</li>
       <li>מגדילים את המקור כך שימלא את כל המסך.</li>
+      <li>אפשר לשדר לאורך או לרוחב, המסך מתאים את עצמו.</li>
     </ol>
     <b>OBS</b>
     <ol class="steps">
@@ -182,6 +199,7 @@ let ws, state, clockOffset = 0, filled = false;
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); else toast('אין חיבור לתוכנה. ודא שהחלון השחור פתוח.'); }
 function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
 const NAMES = ['דני', 'Maya_22', 'יוסי', 'Noa', 'אבי', 'Lior', 'שירה', 'Tom', 'רוני', 'Eden'];
+function testName() { return $('tname').value.trim() || NAMES[Math.floor(Math.random() * NAMES.length)]; }
 function test(coins, giftName) {
   if (state?.game.status !== 'running') return toast('קודם צריך להתחיל סיבוב');
   send({ action: 'test-gift', name: $('tname').value.trim() || NAMES[Math.floor(Math.random() * NAMES.length)], coins, giftName });
@@ -195,7 +213,7 @@ function rush() {
   }, i * 600);
 }
 function saveSettings() {
-  send({ action: 'settings', title: $('title').value, summitCoins: +$('summit').value, roundSeconds: Math.round(+$('minutes').value * 60), prizeShare: +$('share').value / 100, sound: $('sound').checked });
+  send({ action: 'settings', title: $('title').value, summitCoins: +$('summit').value, roundSeconds: Math.round(+$('minutes').value * 60), prizeShare: +$('share').value / 100, sound: $('sound').checked, social: $('social').checked, autoNextSeconds: +$('autoNext').value });
   toast('ההגדרות נשמרו ✓');
 }
 function startRound() {
@@ -219,6 +237,8 @@ function render() {
     $('minutes').value = s.roundSeconds / 60;
     $('share').value = +(s.prizeShare * 100).toFixed(2);
     $('sound').checked = s.sound;
+    $('social').checked = s.social !== false;
+    $('autoNext').value = s.autoNextSeconds || 0;
     filled = true;
   }
   $('hTitle').textContent = s.title;
@@ -235,6 +255,8 @@ function render() {
     return `<tr><td>${i + 1}</td><td><bdi>${esc(c.name)}</bdi></td><td>${fmt(c.gifts || 0)}</td><td>${fmt(c.coins)}</td><td><div class="bar"><div style="width:${pct}%"></div></div> ${pct}%</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted">עוד אין מטפסים</td></tr>';
   $('unpaid').textContent = fmt(state.unpaid);
+  $('fans').innerHTML = (state.supporters || []).map((f, i) =>
+    `<tr><td>${i + 1}</td><td><bdi>${esc(f.name)}</bdi></td><td>${fmt(f.coins)}</td><td>${f.wins ? f.wins + ' 🏆' : '-'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">עוד אין תומכים</td></tr>';
   $('winners').innerHTML = state.winners.map(w =>
     `<tr><td>${new Date(w.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</td><td><bdi>${esc(w.name)}</bdi></td><td>${fmt(w.totalCoins)}</td><td><b>${fmt(w.prize)}</b></td>
      <td><label class="check" style="margin:0"><input type="checkbox" ${w.paid ? 'checked' : ''} onchange="send({action:'mark-paid', at:${Number(w.at)}, paid:this.checked})"> <span class="${w.paid ? 'paid' : ''}">${w.paid ? 'שולם ✓' : 'לא'}</span></label></td></tr>`
@@ -243,6 +265,9 @@ function render() {
 }
 function tick() {
   const g = state?.game;
+  const next = state?.nextRoundAt ? Math.max(0, Math.ceil((state.nextRoundAt - (Date.now() + clockOffset)) / 1000)) : null;
+  $('nextBox').style.display = next !== null && g?.status === 'finished' ? '' : 'none';
+  if (next !== null) $('nextText').textContent = `סיבוב חדש מתחיל לבד בעוד ${next} שניות`;
   $('timeLeft').textContent = g && g.status === 'running' && g.endsAt
     ? (s => `(נשארו ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')})`)(Math.max(0, Math.ceil((g.endsAt - (Date.now() + clockOffset)) / 1000))) : '';
 }

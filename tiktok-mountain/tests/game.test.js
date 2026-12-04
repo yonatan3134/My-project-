@@ -59,3 +59,15 @@ test('a new round clears the climbers and counts up', () => {
   assert.equal(g.totalCoins, 0);
   assert.equal(Object.keys(g.climbers).length, 0);
 });
+
+test('auto next round and social settings are validated', async () => {
+  const { updateSettings } = await import('../game.js');
+  const g = createGame();
+  assert.equal(g.settings.autoNextSeconds, 0);
+  assert.equal(g.settings.social, true);
+  updateSettings(g, { autoNextSeconds: 9999, social: false });
+  assert.equal(g.settings.autoNextSeconds, 600);
+  assert.equal(g.settings.social, false);
+  updateSettings(g, { autoNextSeconds: -1 });
+  assert.equal(g.settings.autoNextSeconds, 600);
+});
